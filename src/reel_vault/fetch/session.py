@@ -84,6 +84,12 @@ def login_browser(session_file: Path, browser: str) -> str:
     try:
         cookies = load(domain_name="instagram.com")
     except Exception as e:
+        if isinstance(e, PermissionError) and platform.system() == "Darwin":
+            # macOS privacy protection, not a lock: quitting the browser doesn't help.
+            raise SessionError(
+                f"macOS blocked reading {browser} cookies. Give your terminal app Full Disk Access "
+                "(System Settings > Privacy & Security > Full Disk Access), restart it, and retry."
+            ) from e
         # Usually the cookie DB is locked by the running browser (the shadow-copy
         # fallback needs admin), or Chromium's app-bound encryption blocks decryption.
         raise SessionError(
@@ -103,7 +109,7 @@ def login_interactive(session_file: Path, username: str) -> str:
     try:
         loader.interactive_login(username)
     except instaloader.exceptions.InstaloaderException as e:
-        raise SessionError(f"Login failed: {e}") from e
+        raise SessionError(f"Login failed: {explain_instagram_error(e)}") from e
     return _save(loader, session_file)
 
 
@@ -116,17 +122,45 @@ def find_firefox_cookiefile() -> Path:
     return max(found, key=lambda p: p.stat().st_mtime)
 
 
+def explain_instagram_error(err: Exception) -> str:
+    """Instagram's refusals in plain words; anything else unchanged."""
+    text = str(err)
+    if any(k in text for k in ("feedback_required", "checkpoint_required", "challenge_required")):
+        return (
+            "Instagram flagged this login as automated. Open the Instagram app, confirm any "
+            "'Was this you?' prompt, then wait a few hours before trying again."
+        )
+    # A 429, Instagram's "Please wait a few minutes" 401, a non-JSON block page, or a
+    # bare "fail" on login: all what Instagram sends while it throttles this network.
+    throttled = ("Please wait a few minutes", "Expecting value", '"fail" status, message ""')
+    if isinstance(err, instaloader.exceptions.TooManyRequestsException) or any(k in text for k in throttled):
+        return (
+            "Instagram is rate-limiting this network, so it would not answer. "
+            "Wait a few hours (every retry restarts the wait), then try once."
+        )
+    return text
+
+
 def _test_login(loader: instaloader.Instaloader) -> str | None:
+    # Not loader.test_login(): it prints Instagram's reply and returns None, so a
+    # rate limit or block looked the same as "not logged in".
     try:
-        return loader.test_login()
-    except instaloader.exceptions.ConnectionException as e:
-        raise SessionError(f"Could not reach Instagram to verify the session: {e}") from e
+        data = loader.context.graphql_query("d6f4427fbe92d846298cf93df0b937d3", {})
+    except instaloader.exceptions.LoginRequiredException:
+        return None
+    except (instaloader.exceptions.ConnectionException, instaloader.exceptions.AbortDownloadException) as e:
+        raise SessionError(f"Could not verify the session with Instagram. {explain_instagram_error(e)}") from e
+    user = data["data"]["user"]
+    return user["username"] if user else None
 
 
 def _save(loader: instaloader.Instaloader, session_file: Path) -> str:
     username = _test_login(loader)
     if not username:
-        raise SessionError("Not logged in. Log into instagram.com in that browser first.")
+        raise SessionError(
+            "Instagram says this session is not logged in. If you imported it from a browser, "
+            "sign in to instagram.com there first."
+        )
     loader.context.username = username
     session_file.parent.mkdir(parents=True, exist_ok=True)
     loader.save_session_to_file(str(session_file))
