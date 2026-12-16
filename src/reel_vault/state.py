@@ -43,6 +43,14 @@ MIGRATIONS = {
 
 MAX_ATTEMPTS = 3
 
+# Marks an analysis rebuilt from a vault note by `seed-from-vault`: no transcript or
+# full analysis behind it, so it must never be re-rendered or re-analyzed.
+SEEDED = "seeded_from_vault"
+
+
+def is_seeded(row) -> bool:
+    return bool(row["analysis"]) and bool(json.loads(row["analysis"]).get(SEEDED))
+
 
 class Status(StrEnum):
     PENDING = "pending"
@@ -158,6 +166,7 @@ class State:
         rows = self._conn.execute(
             "SELECT * FROM posts WHERE note_path IS NOT NULL AND status != ? ORDER BY rowid", (Status.FAILED,)
         ).fetchall()
+        rows = [row for row in rows if not is_seeded(row)]
         if shortcodes:
             rows = [row for row in rows if row["shortcode"] in shortcodes]
         for row in rows:
@@ -182,6 +191,9 @@ class State:
             self._update(row["shortcode"], category=category, analysis=json.dumps(analysis))
             changed += 1
         return changed
+
+    def seeded_count(self) -> int:
+        return sum(is_seeded(row) for row in self.written())
 
     def category_counts(self) -> dict[str, int]:
         rows = self._conn.execute(

@@ -127,6 +127,7 @@ Run `pull` and `analyze --follow` in two terminals to process a large backlog. F
 | `categories merge plan.json` | merge/rename categories, move notes, rebuild index pages |
 | `skip --after N` / `skip --undo` | leave saves below position N out (e.g. an old block of memes) |
 | `retry` | send failed posts back to the queue |
+| `seed-from-vault` | on a new machine without the old `state.db`: record the notes already in the vault as done, so `fetch` stops at the last run instead of redoing everything. Those notes are never re-rendered or re-analyzed, and `categories merge` refuses while they exist |
 | `fetch --dry-run --limit 20` | list your newest saves without recording anything |
 | `doctor` | check the setup |
 

@@ -235,6 +235,10 @@ def cmd_categories_merge(cfg: Config, args: argparse.Namespace) -> int:
     plan = json.loads(Path(args.plan).read_text(encoding="utf-8"))
     registry = Registry(cfg.categories_file)
     with State(cfg.paths.state_db) as state:
+        if state.seeded_count():
+            # Their notes can't be re-rendered into new folders, so state and vault would split.
+            print("error: categories merge can't move notes added by seed-from-vault", file=sys.stderr)
+            return 2
         renames = {old: new for new, spec in plan.items() for old in spec.get("from", [])}
         changed = state.rename_categories(renames)
         registry.merge(plan, state.category_counts())
@@ -243,6 +247,26 @@ def cmd_categories_merge(cfg: Config, args: argparse.Namespace) -> int:
         # Moves notes into their new folders and rebuilds the index pages; keeps My notes.
         n = Pipeline(cfg, state, loader=None, transcriber=None, analyzer=None, registry=registry).rerender()
     print(f"{n} notes rewritten in {cfg.paths.vault_dir}")
+    return 0
+
+
+def cmd_seed(cfg: Config, args: argparse.Namespace) -> int:
+    from reel_vault.categories import Registry
+    from reel_vault.vault.seed import seed
+
+    if not cfg.paths.vault_dir.is_dir():
+        print(f"error: no vault at {cfg.paths.vault_dir}", file=sys.stderr)
+        return 2
+    registry = Registry(cfg.categories_file)
+    with State(cfg.paths.state_db) as state:
+        if state.counts():
+            print("error: state already has posts; seed-from-vault only fills an empty state", file=sys.stderr)
+            return 2
+        n = seed(state, registry, cfg.paths.vault_dir)
+        registry.save()
+        # Every save up to the last run is now known, so fetch may stop early again.
+        state.mark_backfill_complete()
+    print(f"{n} notes recorded as written, {len(registry.categories)} categories, from {cfg.paths.vault_dir}")
     return 0
 
 
@@ -313,6 +337,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     merge.add_argument("plan", help="path to the merge plan JSON")
     merge.set_defaults(func=cmd_categories_merge)
+
+    sub.add_parser(
+        "seed-from-vault", help="rebuild an empty state from the notes already in the vault"
+    ).set_defaults(func=cmd_seed)
 
     skip = sub.add_parser("skip", help="leave old saves out: skip unprocessed saves after position N")
     how_skip = skip.add_mutually_exclusive_group(required=True)

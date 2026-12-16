@@ -24,7 +24,7 @@ from reel_vault.categories import Registry
 from reel_vault.config import Config
 from reel_vault.fetch.session import InstagramError, LoginRequired
 from reel_vault.media import MediaError, fetch_frames, fetch_media, needs_frames
-from reel_vault.state import State, Status
+from reel_vault.state import State, Status, is_seeded
 from reel_vault.transcribe.base import RateLimited, Transcriber, TranscribeError
 from reel_vault.vault.writer import VaultWriter
 
@@ -320,7 +320,8 @@ class Pipeline:
 
     def rerender(self) -> int:
         """Rewrite every written note from state (no Instagram, Groq or Claude)."""
-        rows = self.state.written()
+        # Notes seeded from the vault have nothing to render from; they stay as they are.
+        rows = [row for row in self.state.written() if not is_seeded(row)]
         for row in rows:
             resources = json.loads(row["enrichment"]) if row["enrichment"] else None
             note = self.writer.rewrite(row["note_path"], row, json.loads(row["analysis"]), None, resources)

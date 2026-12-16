@@ -275,6 +275,21 @@ def test_rerender_renames_without_calling_anything(env):
     assert "[[Answer tell me about yourself 01-10-2026|" in index
 
 
+def test_rerender_leaves_seeded_notes_alone_but_indexes_them(env):
+    cfg, state = env
+    make_pipeline(cfg, state, FakeTranscriber(), FakeAnalyzer([analysis(), analysis(title="B")])).process()
+    seeded = cfg.paths.vault_dir / "Job Hunting" / "Seeded 01-01-2026.md"
+    seeded.write_text("hand-made note\n", encoding="utf-8")
+    state.add_post(SavedPost("CCC", "video", "old", datetime(2026, 1, 1, tzinfo=timezone.utc)))
+    state.save_analysis("CCC", {"title": "Seeded", "category": "Job Hunting", "seeded_from_vault": True}, "Job Hunting")
+    state.mark_written("CCC", "Job Hunting/Seeded 01-01-2026.md")
+
+    assert make_pipeline(cfg, state, None, None).rerender() == 2  # only the two real notes
+    assert seeded.read_text(encoding="utf-8") == "hand-made note\n"
+    index = (cfg.paths.vault_dir / "_index" / "Reels - Job Hunting.md").read_text(encoding="utf-8")
+    assert "[[Seeded 01-01-2026|Seeded]]" in index
+
+
 def test_pull_backfills_frames_for_already_transcribed_videos(env):
     cfg, state = env
     from reel_vault.media import FRAMES_DONE
