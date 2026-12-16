@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import platform
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
+
+DEFAULT_MODEL = "large-v3-turbo"
 
 
 @dataclass(frozen=True)
@@ -15,21 +19,24 @@ class TranscribeError(RuntimeError):
     pass
 
 
-class RateLimited(TranscribeError):
-    """Provider quota hit. The run should stop and pick up again next time."""
-
-
 class Transcriber(Protocol):
     def transcribe(self, audio: Path) -> Transcript: ...
 
 
-def make_transcriber(backend: str, model: str | None = None) -> Transcriber:
-    if backend == "groq":
-        from reel_vault.transcribe.groq import GroqTranscriber
+def apple_silicon() -> bool:
+    # Same condition as the mlx-whisper dependency marker in pyproject.toml.
+    return sys.platform == "darwin" and platform.machine() == "arm64"
 
-        return GroqTranscriber(model=model) if model else GroqTranscriber()
-    if backend == "local":
-        from reel_vault.transcribe.local import LocalWhisperTranscriber
 
-        return LocalWhisperTranscriber(model=model) if model else LocalWhisperTranscriber()
-    raise SystemExit(f"Unknown transcribe backend {backend!r}")
+def make_transcriber(model: str | None = None) -> Transcriber:
+    """mlx-whisper on the GPU of an Apple Silicon Mac, faster-whisper on the CPU anywhere else."""
+    model = model or DEFAULT_MODEL
+    if apple_silicon():
+        from reel_vault.transcribe.mlx import MlxWhisperTranscriber
+
+        print(f"transcribing with mlx-whisper ({model}, Apple GPU)", file=sys.stderr)
+        return MlxWhisperTranscriber(model)
+    from reel_vault.transcribe.local import LocalWhisperTranscriber
+
+    print(f"transcribing with faster-whisper ({model}, CPU)", file=sys.stderr)
+    return LocalWhisperTranscriber(model)

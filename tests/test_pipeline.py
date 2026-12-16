@@ -11,7 +11,7 @@ from reel_vault.media import Media
 from reel_vault.models import SavedPost
 from reel_vault.pipeline import Pipeline
 from reel_vault.state import State, Status
-from reel_vault.transcribe.base import RateLimited, Transcript
+from reel_vault.transcribe.base import Transcript
 
 
 def analysis(category="Job Hunting", title="Answer tell me about yourself", **extra):
@@ -112,14 +112,6 @@ def test_keep_media_keeps_downloads_and_owner_backfilled(env):
     make_pipeline(cfg, state, FakeTranscriber(), FakeAnalyzer([analysis()])).process(limit=1)
     assert (cfg.media_dir / "AAA" / "audio.mp3").is_file()
     assert state.get_post("AAA")["owner"] == "filled-later"
-
-
-def test_rate_limit_stops_run_without_counting_failure(env):
-    cfg, state = env
-    report = make_pipeline(cfg, state, FakeTranscriber(RateLimited("slow down")), FakeAnalyzer([])).process()
-    assert report.stopped == "slow down"
-    assert state.get_post("AAA")["attempts"] == 0
-    assert state.get_post("AAA")["status"] == Status.PENDING
 
 
 def test_analyze_failure_resumes_without_redownloading(env):

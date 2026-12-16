@@ -4,8 +4,6 @@ import subprocess
 import pytest
 
 from reel_vault.media import extract_audio, extract_frames
-from reel_vault.transcribe import groq
-from reel_vault.transcribe.base import RateLimited, TranscribeError
 
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
 
@@ -30,49 +28,6 @@ def test_extract_audio_silent_video_returns_none(tmp_path):
     video = tmp_path / "v.mp4"
     _make_video(video, with_audio=False)
     assert extract_audio(video, tmp_path / "a.mp3") is None
-
-
-class FakeResponse:
-    def __init__(self, status, body=None, headers=None):
-        self.status_code = status
-        self._body = body or {}
-        self.headers = headers or {}
-        self.text = str(body)
-
-    def json(self):
-        return self._body
-
-
-def test_groq_success_maps_language(tmp_path, monkeypatch):
-    audio = tmp_path / "a.mp3"
-    audio.write_bytes(b"x")
-    monkeypatch.setattr(groq.requests, "post", lambda *a, **k: FakeResponse(200, {"text": " hi ", "language": "Vietnamese"}))
-    result = groq.GroqTranscriber(api_key="k").transcribe(audio)
-    assert result.text == "hi"
-    assert result.language == "vi"
-
-
-def test_groq_long_rate_limit_raises(tmp_path, monkeypatch):
-    audio = tmp_path / "a.mp3"
-    audio.write_bytes(b"x")
-    monkeypatch.setattr(groq.requests, "post", lambda *a, **k: FakeResponse(429, headers={"retry-after": "600"}))
-    with pytest.raises(RateLimited):
-        groq.GroqTranscriber(api_key="k").transcribe(audio)
-
-
-def test_groq_short_rate_limit_retries(tmp_path, monkeypatch):
-    audio = tmp_path / "a.mp3"
-    audio.write_bytes(b"x")
-    responses = [FakeResponse(429, headers={"retry-after": "1"}), FakeResponse(200, {"text": "ok"})]
-    monkeypatch.setattr(groq.requests, "post", lambda *a, **k: responses.pop(0))
-    monkeypatch.setattr(groq.time, "sleep", lambda s: None)
-    assert groq.GroqTranscriber(api_key="k").transcribe(audio).text == "ok"
-
-
-def test_groq_requires_key(monkeypatch):
-    monkeypatch.delenv("GROQ_API_KEY", raising=False)
-    with pytest.raises(TranscribeError):
-        groq.GroqTranscriber()
 
 
 @needs_ffmpeg
@@ -106,8 +61,7 @@ def test_local_backend_uses_ffmpeg_samples(tmp_path, monkeypatch):
 
     import numpy as np
 
-    from reel_vault.transcribe import local
-    from reel_vault.transcribe.base import make_transcriber
+    from reel_vault.transcribe import base, local
 
     seen = {}
 
@@ -122,7 +76,8 @@ def test_local_backend_uses_ffmpeg_samples(tmp_path, monkeypatch):
 
     monkeypatch.setitem(sys.modules, "faster_whisper", types.SimpleNamespace(WhisperModel=FakeModel))
     monkeypatch.setattr(local, "_decode", lambda path: np.zeros(16000, dtype=np.float32))
-    result = make_transcriber("local", "tiny").transcribe(tmp_path / "a.mp3")
+    monkeypatch.setattr(base, "apple_silicon", lambda: False)
+    result = base.make_transcriber("tiny").transcribe(tmp_path / "a.mp3")
     assert result.text == "hello there" and result.language == "en"
     assert seen["model"] == "tiny" and len(seen["samples"]) == 16000
 
@@ -135,3 +90,33 @@ def test_local_decode_gives_16khz_samples(tmp_path):
     _make_video(video, with_audio=True)  # 1 s of tone
     samples = _decode(video)
     assert 15000 < len(samples) < 17000
+
+
+def test_apple_silicon_uses_mlx_on_the_same_samples(tmp_path, monkeypatch):
+    import sys
+    import types
+
+    import numpy as np
+
+    from reel_vault.transcribe import base, mlx
+
+    seen = {}
+
+    def fake_transcribe(audio, path_or_hf_repo):
+        seen["repo"], seen["samples"] = path_or_hf_repo, audio
+        return {"text": " Hello there. ", "language": "en"}
+
+    monkeypatch.setitem(sys.modules, "mlx_whisper", types.SimpleNamespace(transcribe=fake_transcribe))
+    monkeypatch.setattr(mlx, "_decode", lambda path: np.zeros(16000, dtype=np.float32))
+    monkeypatch.setattr(base, "apple_silicon", lambda: True)
+    result = base.make_transcriber(None).transcribe(tmp_path / "a.mp3")
+    assert (result.text, result.language) == ("Hello there.", "en")
+    assert seen["repo"] == "mlx-community/whisper-large-v3-turbo" and len(seen["samples"]) == 16000
+
+
+def test_mlx_repo_names():
+    from reel_vault.transcribe.mlx import mlx_repo
+
+    assert mlx_repo("turbo") == "mlx-community/whisper-large-v3-turbo"
+    assert mlx_repo("small") == "mlx-community/whisper-small-mlx"
+    assert mlx_repo("someone/custom") == "someone/custom"

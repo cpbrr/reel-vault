@@ -7,11 +7,11 @@ requires-python = ">=3.11"
 dependencies = [
     "playwright>=1.66.0",
     "requests>=2.34.2",
+    # Transcription runs on device: mlx-whisper on Apple Silicon (GPU), faster-whisper
+    # everywhere else. Keep these markers in step with transcribe.base.apple_silicon().
+    "mlx-whisper>=0.4; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "faster-whisper>=1.1; sys_platform != 'darwin' or platform_machine != 'arm64'",
 ]
-
-[project.optional-dependencies]
-# On-device transcription (transcribe.backend = "local"); no Groq key needed.
-local = ["faster-whisper>=1.1"]
 
 [project.scripts]
 reel-vault = "reel_vault.cli:main"

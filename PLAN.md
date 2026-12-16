@@ -16,7 +16,7 @@ Turn Instagram saves into a searchable Obsidian second brain: pull saves → tra
 | Fetch | Playwright browser (Edge, or Chromium) on a saved profile; api/v1 calls run inside the page (instaloader was dropped in Dec 2026 after Instagram began refusing scripted sessions); IG saves are never modified |
 | Pacing | 3–8 s random pause between Instagram requests on the laptop (`local.toml`) |
 | Media | thumbnail + mono 16 kHz mp3 + 3–6 video frames (one per ~8 s, long edge 1024 px) + up to 6 carousel images; mp4 never kept |
-| Transcription | Groq Whisper `whisper-large-v3-turbo` (free tier) by default, or on-device faster-whisper (`backend = "local"`, `uv sync --extra local`); transcript kept in its original language |
+| Transcription | Whisper `large-v3-turbo` on device, engine picked at startup: mlx-whisper on Apple Silicon (GPU, ~0.6 s for a 52 s reel), faster-whisper elsewhere (CPU). Groq was removed in Dec 2026. Transcript kept in its original language |
 | Analysis | `claude -p` on the Max subscription, Sonnet, structured output; sees caption, hashtags, transcript, cover + frames/images, category list |
 | Enrichment | second `claude -p` call allowed only `agent-reach` (GitHub/web search) to resolve comment-gated repos |
 | Categories | emergent; one main category + up to 2 related (existing only, never Memes) |
@@ -32,12 +32,12 @@ Turn Instagram saves into a searchable Obsidian second brain: pull saves → tra
 ## 2. Architecture
 
 ```
-        pull process (Instagram + Groq)              analyze process (Claude only)
+        pull process (Instagram + Whisper)           analyze process (Claude only)
 ┌───────────────────────────────────────────┐   ┌──────────────────────────────────────┐
 │ fetch   walk saved list newest-first      │   │ analyze --workers 4 [--follow]       │
 │         → state.db (pending)              │   │  worker threads: claude -p calls     │
 │ media   thumb, video → ffmpeg audio+frames│   │   1. analyze (Sonnet + Read images)  │
-│ transcribe  Groq Whisper                  │   │   2. repo lookup (Bash: agent-reach) │
+│ transcribe  Whisper (on device)           │   │   2. repo lookup (Bash: agent-reach) │
 │         → transcribed (+ frames.done)     │   │  main thread only: state.db,         │
 └───────────────────┬───────────────────────┘   │   categories.json, vault writes      │
                     │      shared state.db      │  → note + thumbnail, index pages     │
@@ -54,7 +54,7 @@ The pipeline only writes plain files into a folder; whatever syncs that folder d
 
 ### Failure handling
 
-- Instagram session problems, Claude usage/auth limits and long Groq limits stop the run without counting failures. `pull` waits out Groq hourly limits by itself.
+- Instagram session problems, Claude usage/auth limits and Instagram 429s stop the run without counting failures.
 - Other errors count against that post only. A failed repo lookup still writes the note, with the tools marked unresolved.
 
 ### Claude call settings
@@ -116,7 +116,7 @@ reel-vault/
 │   ├── pipeline.py                  sequential stages + parallel analyze
 │   ├── fetch/{session,instagram}.py
 │   ├── media.py                     downloads, ffmpeg audio, frames
-│   ├── transcribe/{base,groq}.py    Transcriber interface (local Whisper can slot in)
+│   ├── transcribe/{base,mlx,local}.py  mlx-whisper / faster-whisper, picked by platform
 │   ├── analyze/{claude,analyzer,enricher}.py + prompts/{analyze,enrich}.md
 │   ├── categories.py                emergent registry
 │   └── vault/writer.py              notes, indexes, naming, My-notes preservation
@@ -148,7 +148,7 @@ uv run reel-vault status
 | Stage | Speed |
 |---|---|
 | Fetch saved list | ~200 saves/min (1680 in 8 min) |
-| Pull | ~4.5 posts/min at 3–8 s pauses (pause ~5 s, IG request ~3 s, download + ffmpeg ~4 s, Groq <1 s) |
+| Pull | ~4.5 posts/min at 3–8 s pauses (pause ~5 s, IG request ~3 s, download + ffmpeg ~4 s, transcription <1 s with mlx-whisper) |
 | Analyze | ~16 s per Claude call; 4 workers ≈ 900 posts/h, so the pull is the bottleneck |
 | Usage | ~0.14% of the Max 5-hour window and ~0.012% of the weekly limit per post; ≈ $0.07 API-equivalent per post (500 posts: 14.7M tokens in, 0.9M out, $35.53) |
 
@@ -176,9 +176,9 @@ All 1200 kept saves ≈ 1.7 five-hour windows and ~15% of a week.
 
 Publish on GitHub as a Claude Code plugin anyone can install:
 
-- **`/reel-vault-setup`**: installs dependencies (uv, ffmpeg, agent-reach), walks through Instagram login, asks for the vault path and transcription choice (Groq key, or local Whisper on a Mac), writes the config and `.env`, runs `doctor`.
+- **`/reel-vault-setup`**: installs dependencies (uv, ffmpeg, agent-reach), walks through Instagram login, asks for the vault path and Whisper model size, writes the config and `.env`, runs `doctor`.
 - **`/reel-vault`**: runs the pipeline (pull + analyze), shows progress and usage, answers "find my reels about X" from the vault.
-- Platform profiles: Windows/Linux (Groq), Mac (mlx-whisper, launchd). The transcriber interface and profile system already allow this.
+- Platform profiles: Windows/Linux (faster-whisper), Mac (mlx-whisper, launchd). The transcriber interface and profile system already allow this.
 
 ---
 
@@ -189,7 +189,6 @@ Publish on GitHub as a Claude Code plugin anyone can install:
 | Instagram flags automated access on the main account | paced requests, read-only, home IP; a checkpoint stops the run (re-login with `login`) |
 | IG changes its web API or blocks the browser | `doctor`; all calls are in `fetch/session.py` and `media.py` |
 | Claude usage limits | runs stop cleanly and resume; ~0.14% of a 5-hour window per post |
-| Groq free-tier caps | `pull` waits them out |
 | Category sprawl (worse with parallel workers) | prefer-existing prompt + `categories review` |
 | `claude` CLI flag changes | one wrapper in `analyze/claude.py`; `doctor` checks login |
 | Repo not findable | listed as "link not found", tagged `repo-hint-unresolved` |

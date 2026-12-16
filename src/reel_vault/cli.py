@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
 import shutil
 import sys
 import time
@@ -16,7 +15,7 @@ from reel_vault.config import Config, load_config
 from reel_vault.fetch import session
 from reel_vault.state import State
 
-SECRET_ENV_VARS = ("GROQ_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "NTFY_TOPIC")
+SECRET_ENV_VARS = ("CLAUDE_CODE_OAUTH_TOKEN", "NTFY_TOPIC")
 
 
 def cmd_status(cfg: Config, args: argparse.Namespace) -> int:
@@ -132,7 +131,7 @@ def build_pipeline(cfg: Config, state: State, loader, *, analyze: bool = True):
         cfg,
         state,
         loader,
-        make_transcriber(cfg.transcriber, cfg.transcribe_model),
+        make_transcriber(cfg.transcribe_model),
         ClaudeAnalyzer(cfg.analyze_model) if analyze else None,
         enricher=enricher,
     )
@@ -156,13 +155,6 @@ def cmd_pull(cfg: Config, args: argparse.Namespace) -> int:
             fetch_saved(cfg, state, loader, limit=None, dry_run=False)
         pipeline = build_pipeline(cfg, state, loader, analyze=False)
         report = pipeline.process(limit=args.limit or 0, stop_after=Status.TRANSCRIBED)
-        # The free Groq tier caps audio per hour; a backlog pull waits it out.
-        while report.stopped and (wait := _groq_wait(report.stopped)):
-            print(f"waiting {wait / 60:.0f} min for the Groq limit to reset", file=sys.stderr)
-            time.sleep(wait)
-            failed = report.failed
-            report = pipeline.process(limit=args.limit or 0, stop_after=Status.TRANSCRIBED)
-            report.failed[:0] = failed
         counts = state.counts()
     print(f"\n{len(report.failed)} failed; ready to analyze: {counts.get(Status.TRANSCRIBED, 0)}, "
           f"still to download: {counts.get(Status.PENDING, 0) + counts.get(Status.MEDIA, 0)}")
@@ -171,11 +163,6 @@ def cmd_pull(cfg: Config, args: argparse.Namespace) -> int:
     if report.stopped:
         print(f"Stopped early: {report.stopped}")
     return 1 if report.stopped or report.failed else 0
-
-
-def _groq_wait(stopped: str) -> float | None:
-    match = re.search(r"Groq rate limit, retry after (\d+)s", stopped)
-    return min(max(float(match[1]), 60.0), 3600.0) + 5 if match else None
 
 
 def cmd_analyze(cfg: Config, args: argparse.Namespace) -> int:

@@ -13,7 +13,7 @@ Instagram saved list
    │  fetch     a logged-in browser walks your saves, newest first → state.db
    ▼
 pull       download thumbnail + video, ffmpeg → mono 16 kHz audio + 3–6 still frames
-           transcribe the audio (Groq Whisper, or Whisper running locally)
+           transcribe the audio on this machine (Whisper large-v3-turbo)
    ▼
 analyze    claude -p (Sonnet) reads caption, hashtags, transcript, cover and frames
            → title, summary, key points, tags, keywords, category (+ up to 2 related)
@@ -37,7 +37,7 @@ write      Markdown note + thumbnail into the vault, category index pages rebuil
 | Language | Python 3.11+, managed with [uv](https://docs.astral.sh/uv/) |
 | Instagram | [Playwright](https://playwright.dev/python/) driving Microsoft Edge (or Chromium) on its own saved profile; API calls run inside the page, as the website makes them |
 | Media | `requests`, `ffmpeg` / `ffprobe` |
-| Transcription | [Groq](https://console.groq.com) Whisper `whisper-large-v3-turbo` (free tier), or [faster-whisper](https://github.com/SYSTRAN/faster-whisper) on your own machine |
+| Transcription | Whisper `large-v3-turbo` on your own machine: [mlx-whisper](https://github.com/ml-explore/mlx-examples/tree/main/whisper) on the GPU of an Apple Silicon Mac, [faster-whisper](https://github.com/SYSTRAN/faster-whisper) on the CPU anywhere else (picked automatically) |
 | Analysis | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) headless (`claude -p`) on your own Claude subscription, structured JSON output |
 | Repo lookup | [agent-reach](https://github.com/Panniantong/Agent-Reach) |
 | State | SQLite + a JSON category list |
@@ -54,7 +54,7 @@ src/reel_vault/
 ├── pipeline.py         runs posts through the steps (sequential and parallel)
 ├── fetch/              browser session (login, API calls) + saved-list walk
 ├── media.py            downloads, audio, frames
-├── transcribe/         groq.py (cloud) and local.py (on-device), same interface
+├── transcribe/         mlx.py (Apple Silicon GPU) and local.py (faster-whisper, CPU), same interface
 ├── analyze/            claude -p wrapper, analysis + repo-lookup prompts
 ├── categories.py       the emergent category list
 └── vault/writer.py     notes, index pages, file names
@@ -62,12 +62,11 @@ src/reel_vault/
 
 ## Security and privacy
 
-- **Keys and cookies stay on your machine.** The Groq key, the Claude token and the Instagram login (a browser profile in `.dev/secrets/ig-browser/`) live only in `.dev/secrets/` (git-ignored). They are never committed, never sent anywhere except to the service they belong to, and never printed: `doctor` only reports whether each one is set. On Linux/macOS the browser profile folder is created with `chmod 700`.
+- **Keys and cookies stay on your machine.** The Claude token and the Instagram login (a browser profile in `.dev/secrets/ig-browser/`) live only in `.dev/secrets/` (git-ignored). They are never committed, never sent anywhere except to the service they belong to, and never printed: `doctor` only reports whether each one is set. On Linux/macOS the browser profile folder is created with `chmod 700`.
 - **No server, no telemetry.** reel-vault runs entirely on your computer and writes plain files into a folder you choose. There is no reel-vault backend.
-- **Transcription can be fully local.** With `backend = "local"` the audio is transcribed on your own CPU/GPU by Whisper (faster-whisper) and never leaves your machine. The Groq backend is faster and free, but sends the audio to Groq.
+- **Transcription is fully local.** The audio is transcribed on your own machine by Whisper and never leaves it.
 - **What does leave your machine, and to whom:**
   - Instagram: requests for your own saved posts, using your session.
-  - Groq: the extracted audio, only if you use the Groq backend.
   - Anthropic: caption, transcript and frames for analysis, through your own Claude Code login (the same as using Claude yourself).
   - GitHub / web search: tool or repo names, only for posts that mention one.
 - **Claude runs locked down.** Each call gets a short custom system prompt and only the tool it needs (`Read` for the images, or `agent-reach` commands for repo lookup). Your Claude Code settings, hooks, plugins and MCP servers are not loaded, and no session history is kept.
@@ -78,24 +77,21 @@ Requirements: Python 3.11+, [uv](https://docs.astral.sh/uv/), `ffmpeg` on PATH, 
 
 ```bash
 git clone <this repo> && cd reel-vault
-uv sync                      # Groq transcription
-uv sync --extra local        # or: on-device transcription with faster-whisper
+uv sync                      # installs mlx-whisper on an Apple Silicon Mac, faster-whisper elsewhere
 ```
 
 Create `.dev/secrets/.env` (it's git-ignored):
 
 ```ini
-GROQ_API_KEY=...                       # only for the Groq backend (free key at console.groq.com)
 CLAUDE_CODE_OAUTH_TOKEN=...            # from `claude setup-token`
 REEL_VAULT_VAULT_DIR=C:/path/to/YourVault/Saved Reels
 ```
 
-To transcribe locally instead of with Groq, set this in `src/reel_vault/profiles/local.toml` (or a copy passed with `-p my.toml`):
+Transcription picks its engine at startup: mlx-whisper on the GPU of an Apple Silicon Mac (about 0.6 s per reel), faster-whisper on the CPU anywhere else. The model is set in the profile (`src/reel_vault/profiles/local.toml`, or a copy passed with `-p my.toml`) and downloads once (about 1.6 GB), then runs offline:
 
 ```toml
 [transcribe]
-backend = "local"
-model = "small"      # tiny | base | small | medium | large-v3-turbo; downloaded once, then offline
+model = "large-v3-turbo"   # or tiny | base | small | medium | large-v3
 ```
 
 Log in to Instagram. A browser window opens; you type the password and 2FA there yourself, and the login is kept in its own browser profile for later runs (which run without a window):
@@ -155,7 +151,7 @@ Files are named `<title> DD-MM-YYYY.md` and grouped in one folder per category, 
 
 Measured on about 1200 reels with a Claude Max plan:
 
-- **Pull:** ~4.5 posts a minute (the pause between Instagram requests is the bottleneck). Groq takes under a second per reel.
+- **Pull:** ~4.5 posts a minute (the pause between Instagram requests is the bottleneck). Transcription takes about a second per reel on an Apple Silicon Mac.
 - **Analysis:** ~16 s per Claude call; 4 workers can do ~900 posts an hour.
 - **Usage:** about 0.14% of the 5-hour window and 0.012% of the weekly limit per post. 1200 reels used roughly 12% of a week's allowance (≈ $0.07 per post if it were billed at API prices).
 

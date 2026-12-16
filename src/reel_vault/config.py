@@ -51,7 +51,6 @@ class Config:
     profile: str
     paths: Paths
     fetch: FetchConfig
-    transcriber: str
     transcribe_model: str | None
     analyze_model: str
     required_tools: tuple[str, ...]
@@ -97,7 +96,6 @@ def load_config(profile: str | None = None) -> Config:
         profile=name,
         paths=paths,
         fetch=FetchConfig(**raw.get("fetch", {})),
-        transcriber=transcribe.get("backend", "groq"),
         transcribe_model=transcribe.get("model"),
         analyze_model=raw.get("analyze", {}).get("model", "sonnet"),
         required_tools=tuple(raw.get("doctor", {}).get("require", [])),

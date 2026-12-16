@@ -25,7 +25,7 @@ from reel_vault.config import Config
 from reel_vault.fetch.session import InstagramError, LoginRequired
 from reel_vault.media import MediaError, fetch_frames, fetch_media, needs_frames
 from reel_vault.state import State, Status, is_seeded
-from reel_vault.transcribe.base import RateLimited, Transcriber, TranscribeError
+from reel_vault.transcribe.base import Transcriber, TranscribeError
 from reel_vault.vault.writer import VaultWriter
 
 
@@ -134,10 +134,7 @@ class Pipeline:
             transcript_text, language = "", None
             if media.audio:
                 self._log(f"  {shortcode} transcribing")
-                try:
-                    transcript = self.transcriber.transcribe(media.audio)
-                except RateLimited as e:
-                    raise StopRun(str(e)) from e
+                transcript = self.transcriber.transcribe(media.audio)
                 transcript_text, language = transcript.text, transcript.language
             self.state.save_transcript(shortcode, transcript_text, language)
             row = self.state.get_post(shortcode)
@@ -209,7 +206,7 @@ class Pipeline:
 
     def analyze_parallel(self, limit: int = 0, workers: int = 4, follow: bool = False,
                          poll: float = 60.0) -> RunReport:
-        """Analyze (+ repo lookup) `workers` posts at a time; no Instagram or Groq.
+        """Analyze (+ repo lookup) `workers` posts at a time; no Instagram or transcription.
 
         Takes transcribed posts whose frames are in place. With `follow`, waits for a
         running pull to make more posts ready until `limit` is reached or nothing is
@@ -319,7 +316,7 @@ class Pipeline:
         self._write(self.state.get_post(shortcode), report)
 
     def rerender(self) -> int:
-        """Rewrite every written note from state (no Instagram, Groq or Claude)."""
+        """Rewrite every written note from state (no Instagram, transcription or Claude)."""
         # Notes seeded from the vault have nothing to render from; they stay as they are.
         rows = [row for row in self.state.written() if not is_seeded(row)]
         for row in rows:

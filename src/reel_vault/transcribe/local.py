@@ -1,7 +1,7 @@
 """On-device Whisper via faster-whisper: audio never leaves the machine.
 
-Install with `uv sync --extra local`. The model is downloaded once from the
-Hugging Face Hub on first use and cached; after that it runs offline.
+Used where mlx-whisper can't run (Linux, Intel Macs). The model is downloaded
+once from the Hugging Face Hub on first use and cached; after that it runs offline.
 """
 
 from __future__ import annotations
@@ -14,11 +14,11 @@ from reel_vault.transcribe.base import TranscribeError, Transcript
 
 
 class LocalWhisperTranscriber:
-    def __init__(self, model: str = "small"):
+    def __init__(self, model: str = "large-v3-turbo"):
         try:
             from faster_whisper import WhisperModel
         except ImportError as e:
-            raise TranscribeError("local transcription needs faster-whisper: uv sync --extra local") from e
+            raise TranscribeError("faster-whisper is not installed: uv sync") from e
         # int8 keeps CPU-only laptops usable; a GPU is picked up automatically.
         self._model = WhisperModel(model, device="auto", compute_type="int8")
 

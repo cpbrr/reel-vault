@@ -13,8 +13,8 @@ sleep_min = 3
 sleep_max = 8
 
 [transcribe]
-backend = "groq"
-model = "whisper-large-v3-turbo"
+# mlx-whisper on an Apple Silicon Mac, faster-whisper elsewhere; picked at startup.
+model = "large-v3-turbo"
 
 [analyze]
 model = "sonnet"

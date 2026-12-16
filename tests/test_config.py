@@ -18,7 +18,7 @@ def test_packaged_profiles_load(monkeypatch, tmp_path):
         assert cfg.profile == name
         assert cfg.paths.home == tmp_path.resolve()
         assert cfg.paths.state_db == tmp_path.resolve() / "data" / "state.db"
-        assert cfg.transcriber == "groq"
+        assert cfg.transcribe_model == "large-v3-turbo"
 
 
 def test_homelab_vault_path_expands_home():
