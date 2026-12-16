@@ -1,169 +1,159 @@
-"""Instagram session handling: import once from a browser, reuse from file.
+"""Instagram session: a real browser with its own saved profile.
 
-The session file holds live IG cookies. Anyone with it can act as the account,
-so it is written with 0600 permissions and must never be committed or logged.
+Since Nov 2026 Instagram answers scripted HTTP clients that carry a valid session
+cookie with its logged-out page (instaloader#2804, #2818). So every Instagram API
+call here runs as fetch() inside a logged-in browser page, with the website's own
+cookies, headers and TLS. Media files then come from the CDN with plain requests.
+
+The profile folder holds live IG cookies: anyone with it can act as the account,
+so it is created 0700 and must never be committed or shared.
 """
 
 from __future__ import annotations
 
+import json
 import os
-import platform
-import sqlite3
-from glob import glob
+import re
+import time
+from base64 import b64decode
 from pathlib import Path
+from urllib.parse import urlencode
 
-import instaloader
+HOME_URL = "https://www.instagram.com/"
+# Instagram's web app id; the website sends it with every api/v1 call.
+WEB_APP_ID = "936619743392459"
+LOGIN_TIMEOUT_S = 600
 
-FIREFOX_COOKIE_GLOBS = {
-    "Windows": ["~/AppData/Roaming/Mozilla/Firefox/Profiles/*/cookies.sqlite"],
-    "Darwin": ["~/Library/Application Support/Firefox/Profiles/*/cookies.sqlite"],
-    "Linux": ["~/.config/mozilla/firefox/*/cookies.sqlite", "~/.mozilla/firefox/*/cookies.sqlite"],
-}
+FETCH_JS = """async ([url, appId]) => {
+  const r = await fetch(url, {
+    credentials: "include",
+    headers: {"X-IG-App-ID": appId, "X-Requested-With": "XMLHttpRequest"},
+  });
+  return {status: r.status, redirected: r.redirected, text: await r.text()};
+}"""
 
 
 class SessionError(RuntimeError):
     pass
 
 
-def new_loader(quiet: bool = True) -> instaloader.Instaloader:
-    # Metadata only: media is downloaded by our own pipeline stages.
-    return instaloader.Instaloader(
-        quiet=quiet,
-        download_pictures=False,
-        download_videos=False,
-        download_video_thumbnails=False,
-        download_geotags=False,
-        download_comments=False,
-        save_metadata=False,
-        compress_json=False,
-        max_connection_attempts=3,
-    )
+class InstagramError(RuntimeError):
+    """Instagram refused or failed a request."""
 
 
-def open_session(session_file: Path) -> instaloader.Instaloader:
-    """Load the saved session and confirm it is still logged in."""
-    if not session_file.is_file():
-        raise SessionError(f"No Instagram session at {session_file}. Run `reel-vault login` first.")
-    loader = new_loader()
-    # Username is resolved from the cookies by test_login() below.
-    loader.load_session_from_file("", str(session_file))
-    username = _test_login(loader)
-    if not username:
-        raise SessionError("Instagram session expired. Re-import it with `reel-vault login`.")
-    loader.context.username = username
-    return loader
+class LoginRequired(InstagramError):
+    pass
 
 
-def login_firefox(session_file: Path, cookiefile: Path | None = None) -> str:
-    cookiefile = cookiefile or find_firefox_cookiefile()
-    conn = sqlite3.connect(f"file:{cookiefile}?immutable=1", uri=True)
-    try:
+def media_id(shortcode: str) -> int:
+    """The numeric id api/v1 wants, from a post's shortcode (base64 over A-Z a-z 0-9 - _)."""
+    if len(shortcode) > 11:
+        raise ValueError(f"not a post shortcode: {shortcode!r}")
+    return int.from_bytes(b64decode(("A" * (12 - len(shortcode)) + shortcode).encode(), b"-_"), "big")
+
+
+class Browser:
+    """Microsoft Edge when installed, else Playwright's Chromium, on a persistent profile."""
+
+    def __init__(self, profile_dir: Path, headless: bool = True):
+        from playwright.sync_api import Error, sync_playwright
+
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        if os.name == "posix":
+            os.chmod(profile_dir, 0o700)
+        self._pw = sync_playwright().start()
         try:
-            rows = conn.execute(
-                "SELECT name, value FROM moz_cookies WHERE baseDomain = 'instagram.com'"
-            ).fetchall()
-        except sqlite3.OperationalError:
-            rows = conn.execute(
-                "SELECT name, value FROM moz_cookies WHERE host LIKE '%instagram.com'"
-            ).fetchall()
-    finally:
-        conn.close()
-    loader = new_loader()
-    loader.context._session.cookies.update(dict(rows))
-    return _save(loader, session_file)
+            try:
+                self._ctx = self._pw.chromium.launch_persistent_context(
+                    str(profile_dir), channel="msedge", headless=headless
+                )
+            except Error:
+                # No Edge here (e.g. the homelab): needs `uv run playwright install chromium`.
+                self._ctx = self._pw.chromium.launch_persistent_context(str(profile_dir), headless=headless)
+            self.page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
+            self.page.goto(HOME_URL)
+        except Exception:
+            self._pw.stop()
+            raise
+        self.username = ""
+
+    def __enter__(self) -> Browser:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self._ctx.close()
+        self._pw.stop()
+
+    def logged_in_user_id(self) -> str | None:
+        return next((c["value"] for c in self._ctx.cookies(HOME_URL) if c["name"] == "ds_user_id"), None)
+
+    def api(self, path: str, params: dict | None = None) -> dict:
+        """GET instagram.com/api/v1/<path> from inside the page, as the website does."""
+        url = f"/api/v1/{path}" + (f"?{urlencode(params)}" if params else "")
+        res = self.page.evaluate(FETCH_JS, [url, WEB_APP_ID])
+        return parse_response(path, res["status"], res["redirected"], res["text"])
+
+    def whoami(self) -> str:
+        user_id = self.logged_in_user_id()
+        if not user_id:
+            raise LoginRequired("no Instagram login in this browser profile")
+        self.api("accounts/edit/web_form_data/")  # raises unless Instagram accepts the session
+        # Display only: the homepage embeds the viewer's username next to its id.
+        found = re.search(r'"username":"([^"]+)"[^{}]{0,200}?' + user_id, self.page.content())
+        self.username = found.group(1) if found else f"user {user_id}"
+        return self.username
 
 
-def login_browser(session_file: Path, browser: str) -> str:
+def parse_response(path: str, status: int, redirected: bool, text: str) -> dict:
+    # Logged out, Instagram redirects api calls to its homepage or login page.
+    if redirected or status in (401, 403):
+        raise LoginRequired(f"{path}: Instagram wants a login (HTTP {status})")
+    if status == 429:
+        raise InstagramError(f"{path}: Instagram is rate-limiting requests (HTTP 429)")
     try:
-        import browser_cookie3
-    except ModuleNotFoundError:
-        raise SessionError("Install the browser extra: uv sync --extra browser") from None
-    load = getattr(browser_cookie3, browser.lower(), None)
-    if load is None:
-        raise SessionError(f"browser_cookie3 does not support {browser!r}")
+        data = json.loads(text)
+    except ValueError:
+        raise InstagramError(f"{path}: Instagram sent a page instead of data (HTTP {status})") from None
+    message = data.get("message") or ""
+    if message in ("login_required", "checkpoint_required", "challenge_required"):
+        raise LoginRequired(f"{path}: {message}. Open Instagram in the browser and confirm any prompt.")
+    if status != 200 or data.get("status") == "fail":
+        raise InstagramError(f"{path}: HTTP {status} {message}".rstrip())
+    return data
+
+
+def open_session(profile_dir: Path) -> Browser:
+    """Headless browser on the saved profile, confirmed logged in."""
+    if not profile_dir.is_dir():
+        raise SessionError("No Instagram login yet. Run `reel-vault login` first.")
+    browser = Browser(profile_dir)
     try:
-        cookies = load(domain_name="instagram.com")
-    except Exception as e:
-        if isinstance(e, PermissionError) and platform.system() == "Darwin":
-            # macOS privacy protection, not a lock: quitting the browser doesn't help.
-            raise SessionError(
-                f"macOS blocked reading {browser} cookies. Give your terminal app Full Disk Access "
-                "(System Settings > Privacy & Security > Full Disk Access), restart it, and retry."
-            ) from e
-        # Usually the cookie DB is locked by the running browser (the shadow-copy
-        # fallback needs admin), or Chromium's app-bound encryption blocks decryption.
-        raise SessionError(
-            f"Could not read {browser} cookies ({type(e).__name__}: {e}). "
-            f"Fully quit {browser} (check the tray / Task Manager) and retry, "
-            "or use --interactive."
-        ) from e
-    loader = new_loader()
-    loader.context._session.cookies.update(cookies)
-    return _save(loader, session_file)
+        browser.whoami()
+    except LoginRequired as e:
+        browser.close()
+        raise SessionError(f"Instagram login expired ({e}). Run `reel-vault login` again.") from e
+    except Exception:
+        browser.close()
+        raise
+    return browser
 
 
-def login_interactive(session_file: Path, username: str) -> str:
-    """Prompts for the password (and 2FA code) in the terminal; nothing is stored but cookies."""
-    # instaloader refuses to prompt for a password in quiet mode.
-    loader = new_loader(quiet=False)
-    try:
-        loader.interactive_login(username)
-    except instaloader.exceptions.InstaloaderException as e:
-        raise SessionError(f"Login failed: {explain_instagram_error(e)}") from e
-    return _save(loader, session_file)
-
-
-def find_firefox_cookiefile() -> Path:
-    patterns = FIREFOX_COOKIE_GLOBS.get(platform.system(), FIREFOX_COOKIE_GLOBS["Linux"])
-    found = [Path(p) for pattern in patterns for p in glob(os.path.expanduser(pattern))]
-    if not found:
-        raise SessionError("No Firefox cookies.sqlite found. Pass --cookiefile.")
-    # Several profiles: the one used most recently is the one logged in.
-    return max(found, key=lambda p: p.stat().st_mtime)
-
-
-def explain_instagram_error(err: Exception) -> str:
-    """Instagram's refusals in plain words; anything else unchanged."""
-    text = str(err)
-    if any(k in text for k in ("feedback_required", "checkpoint_required", "challenge_required")):
-        return (
-            "Instagram flagged this login as automated. Open the Instagram app, confirm any "
-            "'Was this you?' prompt, then wait a few hours before trying again."
-        )
-    # A 429, Instagram's "Please wait a few minutes" 401, a non-JSON block page, or a
-    # bare "fail" on login: all what Instagram sends while it throttles this network.
-    throttled = ("Please wait a few minutes", "Expecting value", '"fail" status, message ""')
-    if isinstance(err, instaloader.exceptions.TooManyRequestsException) or any(k in text for k in throttled):
-        return (
-            "Instagram is rate-limiting this network, so it would not answer. "
-            "Wait a few hours (every retry restarts the wait), then try once."
-        )
-    return text
-
-
-def _test_login(loader: instaloader.Instaloader) -> str | None:
-    # Not loader.test_login(): it prints Instagram's reply and returns None, so a
-    # rate limit or block looked the same as "not logged in".
-    try:
-        data = loader.context.graphql_query("d6f4427fbe92d846298cf93df0b937d3", {})
-    except instaloader.exceptions.LoginRequiredException:
-        return None
-    except (instaloader.exceptions.ConnectionException, instaloader.exceptions.AbortDownloadException) as e:
-        raise SessionError(f"Could not verify the session with Instagram. {explain_instagram_error(e)}") from e
-    user = data["data"]["user"]
-    return user["username"] if user else None
-
-
-def _save(loader: instaloader.Instaloader, session_file: Path) -> str:
-    username = _test_login(loader)
-    if not username:
-        raise SessionError(
-            "Instagram says this session is not logged in. If you imported it from a browser, "
-            "sign in to instagram.com there first."
-        )
-    loader.context.username = username
-    session_file.parent.mkdir(parents=True, exist_ok=True)
-    loader.save_session_to_file(str(session_file))
-    if os.name == "posix":
-        os.chmod(session_file, 0o600)
-    return username
+def login(profile_dir: Path) -> str:
+    """Opens a browser window; you log in there yourself (password and 2FA never pass through here)."""
+    with Browser(profile_dir, headless=False) as browser:
+        browser.page.goto(HOME_URL + "accounts/login/")
+        print("Log in to Instagram in the browser window that just opened. Waiting up to 10 minutes...")
+        deadline = time.monotonic() + LOGIN_TIMEOUT_S
+        while not browser.logged_in_user_id():
+            if time.monotonic() > deadline:
+                raise SessionError("Timed out waiting for the Instagram login.")
+            browser.page.wait_for_timeout(2000)
+        browser.page.wait_for_timeout(3000)  # let the website finish setting its cookies
+        browser.page.goto(HOME_URL)
+        try:
+            return browser.whoami()
+        except InstagramError as e:
+            raise SessionError(f"Logged in, but Instagram refused the check: {e}") from e

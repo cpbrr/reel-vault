@@ -5,12 +5,11 @@ description = "Turn Instagram saves into a searchable Obsidian second brain."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "instaloader>=4.14",
+    "playwright>=1.66.0",
+    "requests>=2.34.2",
 ]
 
 [project.optional-dependencies]
-# Import the IG session from Chromium-family browsers (Firefox works without it).
-browser = ["browser-cookie3>=0.20"]
 # On-device transcription (transcribe.backend = "local"); no Groq key needed.
 local = ["faster-whisper>=1.1"]
 

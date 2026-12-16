@@ -11,8 +11,6 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from instaloader.exceptions import InstaloaderException
-
 from reel_vault import __version__
 from reel_vault.config import Config, load_config
 from reel_vault.fetch import session
@@ -58,30 +56,24 @@ def cmd_doctor(cfg: Config, args: argparse.Namespace) -> int:
         except ClaudeError as e:
             check("claude login", False, str(e))
 
-    if not cfg.paths.session_file.is_file():
+    if not cfg.paths.browser_profile.is_dir():
         check("instagram session", False, "missing, run `reel-vault login`")
     elif args.offline:
-        check("instagram session", True, "file present, not verified (--offline)")
+        check("instagram session", True, "browser profile present, not verified (--offline)")
     else:
         try:
-            loader = session.open_session(cfg.paths.session_file)
-            check("instagram session", True, f"logged in as {loader.context.username}")
-        except session.SessionError as e:
+            with session.open_session(cfg.paths.browser_profile) as browser:
+                check("instagram session", True, f"logged in as {browser.username}")
+        except (session.SessionError, session.InstagramError) as e:
             check("instagram session", False, str(e))
     return 0 if ok else 1
 
 
 def cmd_login(cfg: Config, args: argparse.Namespace) -> int:
-    target = cfg.paths.session_file
-    if args.interactive is not None:
-        username = args.interactive or input("Instagram username: ").strip().lstrip("@")
-        username = session.login_interactive(target, username)
-    elif args.browser:
-        username = session.login_browser(target, args.browser)
-    else:
-        username = session.login_firefox(target, Path(args.cookiefile) if args.cookiefile else None)
-    print(f"Saved Instagram session for @{username} to {target}")
-    print("Treat this file like a password: anyone with it can use the account.")
+    target = cfg.paths.browser_profile
+    username = session.login(target)
+    print(f"Logged in as @{username}. The browser profile is saved in {target}")
+    print("Treat this folder like a password: anyone with it can use the account.")
     return 0
 
 
@@ -118,9 +110,8 @@ def fetch_saved(cfg: Config, state: State, loader, *, limit: int | None, dry_run
 
 
 def cmd_fetch(cfg: Config, args: argparse.Namespace) -> int:
-    loader = session.open_session(cfg.paths.session_file)
-    print(f"Logged in as @{loader.context.username}", file=sys.stderr)
-    with State(cfg.paths.state_db) as state:
+    with session.open_session(cfg.paths.browser_profile) as loader, State(cfg.paths.state_db) as state:
+        print(f"Logged in as @{loader.username}", file=sys.stderr)
         fetch_saved(cfg, state, loader, limit=args.limit, dry_run=args.dry_run)
     return 0
 
@@ -148,9 +139,8 @@ def build_pipeline(cfg: Config, state: State, loader, *, analyze: bool = True):
 
 
 def cmd_run(cfg: Config, args: argparse.Namespace) -> int:
-    loader = session.open_session(cfg.paths.session_file)
-    print(f"Logged in as @{loader.context.username}", file=sys.stderr)
-    with State(cfg.paths.state_db) as state:
+    with session.open_session(cfg.paths.browser_profile) as loader, State(cfg.paths.state_db) as state:
+        print(f"Logged in as @{loader.username}", file=sys.stderr)
         if not args.no_fetch:
             fetch_saved(cfg, state, loader, limit=None, dry_run=False)
         report = build_pipeline(cfg, state, loader).process(limit=args.limit or 0, only=args.only)
@@ -160,9 +150,8 @@ def cmd_run(cfg: Config, args: argparse.Namespace) -> int:
 def cmd_pull(cfg: Config, args: argparse.Namespace) -> int:
     from reel_vault.state import Status
 
-    loader = session.open_session(cfg.paths.session_file)
-    print(f"Logged in as @{loader.context.username}", file=sys.stderr)
-    with State(cfg.paths.state_db) as state:
+    with session.open_session(cfg.paths.browser_profile) as loader, State(cfg.paths.state_db) as state:
+        print(f"Logged in as @{loader.username}", file=sys.stderr)
         if not args.no_fetch:
             fetch_saved(cfg, state, loader, limit=None, dry_run=False)
         pipeline = build_pipeline(cfg, state, loader, analyze=False)
@@ -284,14 +273,7 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_argument("--offline", action="store_true", help="don't contact Instagram")
     doctor.set_defaults(func=cmd_doctor)
 
-    login = sub.add_parser("login", help="import the Instagram session (default: from Firefox)")
-    how = login.add_mutually_exclusive_group()
-    how.add_argument("--cookiefile", help="path to Firefox cookies.sqlite")
-    how.add_argument("--browser", help="chrome, edge, brave, ... (needs the 'browser' extra)")
-    how.add_argument(
-        "--interactive", nargs="?", const="", metavar="USERNAME",
-        help="log in with username/password prompt instead",
-    )
+    login = sub.add_parser("login", help="log in to Instagram in a browser window (saved for later runs)")
     login.set_defaults(func=cmd_login)
 
     fetch = sub.add_parser("fetch", help="record new saved posts as pending")
@@ -356,7 +338,7 @@ def main(argv: list[str] | None = None) -> int:
     except session.SessionError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    except InstaloaderException as e:
+    except session.InstagramError as e:
         # Mid-walk failures (rate limit, session revoked). Posts seen so far are already saved.
         print(f"error: Instagram: {e}", file=sys.stderr)
         return 2

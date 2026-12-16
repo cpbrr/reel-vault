@@ -19,15 +19,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from instaloader.exceptions import (
-    ConnectionException,
-    InstaloaderException,
-    LoginRequiredException,
-)
-
 from reel_vault.analyze.claude import ClaudeError
 from reel_vault.categories import Registry
 from reel_vault.config import Config
+from reel_vault.fetch.session import InstagramError, LoginRequired
 from reel_vault.media import MediaError, fetch_frames, fetch_media, needs_frames
 from reel_vault.state import State, Status
 from reel_vault.transcribe.base import RateLimited, Transcriber, TranscribeError
@@ -106,7 +101,7 @@ class Pipeline:
                 report.stopped = str(e)
                 self._log(f"stopping run: {e}")
                 break
-            except (MediaError, TranscribeError, ClaudeError, InstaloaderException, OSError, KeyError) as e:
+            except (MediaError, TranscribeError, ClaudeError, InstagramError, OSError, KeyError) as e:
                 error = f"{type(e).__name__}: {e}"
                 permanent = self.state.record_failure(shortcode, error)
                 if permanent and not self.cfg.keep_media:
@@ -159,7 +154,7 @@ class Pipeline:
                 with _instagram_errors():
                     frames = self._fetch_frames(self.loader, shortcode, workdir)
                 self._log(f"  {shortcode} {len(frames)} frames")
-            except (MediaError, InstaloaderException) as e:
+            except (MediaError, InstagramError) as e:
                 self._log(f"  {shortcode} frames skipped: {e}")  # optional context; analyze anyway
 
         if stop_after == Status.TRANSCRIBED:
@@ -383,14 +378,10 @@ def _tokens(usage: dict) -> str:
 def _instagram_errors():
     try:
         yield
-    except (LoginRequiredException, ConnectionException) as e:
-        if _is_auth_problem(e):
-            raise StopRun(f"Instagram session problem: {e}") from e
+    except LoginRequired as e:
+        raise StopRun(f"Instagram session problem: {e}") from e
+    except InstagramError as e:
+        # instaloader used to wait out a 429 itself; stop instead of failing every post.
+        if "429" in str(e):
+            raise StopRun(str(e)) from e
         raise
-
-
-def _is_auth_problem(e: Exception) -> bool:
-    if isinstance(e, LoginRequiredException):
-        return True
-    text = str(e).lower()
-    return "401" in text or "login" in text or "checkpoint" in text

@@ -1,52 +1,49 @@
 """Walk the account's saved posts.
 
-`SavedScan` holds the stop logic and knows nothing about instaloader, so it can
-be tested with plain lists. `iter_saved` is the thin instaloader adapter.
+`SavedScan` holds the stop logic and knows nothing about Instagram, so it can
+be tested with plain lists. `iter_saved` is the thin adapter.
 """
 
 from __future__ import annotations
 
+import random
+import re
+import time
 from collections.abc import Callable, Iterable, Iterator
-from datetime import timezone
+from datetime import datetime, timezone
 
-import instaloader
-
+from reel_vault.fetch.session import Browser
 from reel_vault.models import SavedPost
 
-KIND_BY_TYPENAME = {
-    "GraphVideo": "video",
-    "GraphImage": "image",
-    "GraphSidecar": "carousel",
-}
+KIND_BY_MEDIA_TYPE = {1: "image", 2: "video", 8: "carousel"}
+HASHTAG = re.compile(r"#(\w{1,150})")  # same pattern instaloader used for caption hashtags
 
 
-def to_saved_post(post: instaloader.Post) -> SavedPost:
-    kind = KIND_BY_TYPENAME.get(post.typename) or ("video" if post.is_video else "image")
+def to_saved_post(media: dict) -> SavedPost:
+    """One `media` object from Instagram's v1 saved feed."""
+    caption = (media.get("caption") or {}).get("text") or ""
+    fallback = "video" if media.get("video_versions") else "image"
     return SavedPost(
-        shortcode=post.shortcode,
-        kind=kind,
-        owner=_owner_from_node(post),
-        posted_at=post.date_utc.replace(tzinfo=timezone.utc),
-        caption=post.caption or "",
-        hashtags=list(post.caption_hashtags),
+        shortcode=media["code"],
+        kind=KIND_BY_MEDIA_TYPE.get(media.get("media_type"), fallback),
+        owner=(media.get("user") or {}).get("username", ""),
+        posted_at=datetime.fromtimestamp(media["taken_at"], timezone.utc),
+        caption=caption,
+        hashtags=HASHTAG.findall(caption.lower()),
     )
 
 
-def _owner_from_node(post: instaloader.Post) -> str:
-    # Post.owner_username fetches the full post metadata (one extra IG request per
-    # post) when the saved-feed node lacks the username, which it usually does.
-    # Read only what the node already has; the media stage fills in the rest.
-    node = getattr(post, "_node", None)
-    if node is None:  # test doubles
-        return post.owner_username
-    return (node.get("owner") or {}).get("username", "")
-
-
-def iter_saved(loader: instaloader.Instaloader) -> Iterator[SavedPost]:
+def iter_saved(browser: Browser, pause: tuple[float, float] = (2, 5)) -> Iterator[SavedPost]:
     """Saved posts, newest save first."""
-    profile = instaloader.Profile.own_profile(loader.context)
-    for post in profile.get_saved_posts():
-        yield to_saved_post(post)
+    params: dict = {}
+    while True:
+        page = browser.api("feed/saved/posts/", params)
+        for item in page.get("items", []):
+            yield to_saved_post(item["media"])
+        if not page.get("more_available") or not page.get("next_max_id"):
+            return
+        params = {"max_id": page["next_max_id"]}
+        time.sleep(random.uniform(*pause))  # pace page loads like someone scrolling
 
 
 class SavedScan:

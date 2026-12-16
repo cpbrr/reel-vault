@@ -27,8 +27,8 @@ class Paths:
         return self.data_dir / "state.db"
 
     @property
-    def session_file(self) -> Path:
-        return self.secrets_dir / "ig-session"
+    def browser_profile(self) -> Path:
+        return self.secrets_dir / "ig-browser"
 
     @property
     def env_file(self) -> Path:

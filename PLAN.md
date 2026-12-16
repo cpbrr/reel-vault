@@ -13,7 +13,7 @@ Turn Instagram saves into a searchable Obsidian second brain: pull saves → tra
 | Area | Decision |
 |---|---|
 | Host | Windows laptop, run from the repo with `uv run reel-vault …` (homelab CT 109 dropped) |
-| Fetch | instaloader, saved posts via the Python API, logged-in session file; IG saves are never modified |
+| Fetch | Playwright browser (Edge, or Chromium) on a saved profile; api/v1 calls run inside the page (instaloader was dropped in Dec 2026 after Instagram began refusing scripted sessions); IG saves are never modified |
 | Pacing | 3–8 s random pause between Instagram requests on the laptop (`local.toml`) |
 | Media | thumbnail + mono 16 kHz mp3 + 3–6 video frames (one per ~8 s, long edge 1024 px) + up to 6 carousel images; mp4 never kept |
 | Transcription | Groq Whisper `whisper-large-v3-turbo` (free tier) by default, or on-device faster-whisper (`backend = "local"`, `uv sync --extra local`); transcript kept in its original language |
@@ -123,7 +123,7 @@ reel-vault/
 └── tests/                           pytest, fakes for every outside service
 ```
 
-Local data (git-ignored) under `.dev/`: `secrets/` (IG session, `.env`), `data/state.db`, `data/categories.json`, `data/media/` (temporary).
+Local data (git-ignored) under `.dev/`: `secrets/` (IG browser profile, `.env`), `data/state.db`, `data/categories.json`, `data/media/` (temporary).
 
 ---
 
@@ -186,8 +186,8 @@ Publish on GitHub as a Claude Code plugin anyone can install:
 
 | Risk | Mitigation |
 |---|---|
-| Instagram flags automated access on the main account | paced requests, read-only, home IP; a checkpoint stops the run (re-login with `login --interactive`) |
-| instaloader breaks after IG changes | `doctor`; pin the version, upgrade deliberately |
+| Instagram flags automated access on the main account | paced requests, read-only, home IP; a checkpoint stops the run (re-login with `login`) |
+| IG changes its web API or blocks the browser | `doctor`; all calls are in `fetch/session.py` and `media.py` |
 | Claude usage limits | runs stop cleanly and resume; ~0.14% of a 5-hour window per post |
 | Groq free-tier caps | `pull` waits them out |
 | Category sprawl (worse with parallel workers) | prefer-existing prompt + `categories review` |

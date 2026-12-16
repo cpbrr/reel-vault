@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
-from reel_vault.fetch.instagram import SavedScan, to_saved_post
+from reel_vault.fetch.instagram import SavedScan, iter_saved, to_saved_post
 from reel_vault.models import SavedPost
 
 
@@ -64,31 +64,37 @@ def test_limit():
     assert not scan.reached_end
 
 
-def test_to_saved_post_maps_instaloader_fields():
-    fake = SimpleNamespace(
-        shortcode="XYZ",
-        typename="GraphSidecar",
-        is_video=False,
-        owner_username="chef",
-        date_utc=datetime(2026, 5, 2, 10, 30),  # instaloader returns naive UTC
-        caption=None,
-        caption_hashtags=["recipe"],
-    )
-    post = to_saved_post(fake)
-    assert post.kind == "carousel"
-    assert post.caption == ""
-    assert post.posted_at.tzinfo is timezone.utc
-    assert post.hashtags == ["recipe"]
+def test_to_saved_post_maps_feed_fields():
+    media = {
+        "code": "XYZ",
+        "media_type": 8,
+        "user": {"username": "chef"},
+        "taken_at": 1777717800,  # 2026-05-02 10:30 UTC
+        "caption": {"text": "Pasta #Recipe #quick"},
+    }
+    post = to_saved_post(media)
+    assert (post.shortcode, post.kind, post.owner) == ("XYZ", "carousel", "chef")
+    assert post.posted_at == datetime(2026, 5, 2, 10, 30, tzinfo=timezone.utc)
+    assert post.hashtags == ["recipe", "quick"]
 
 
-def test_to_saved_post_unknown_typename_falls_back_to_is_video():
-    fake = SimpleNamespace(
-        shortcode="R1",
-        typename="XDTClipsMedia",
-        is_video=True,
-        owner_username="c",
-        date_utc=datetime(2026, 5, 2),
-        caption="hi",
-        caption_hashtags=[],
-    )
-    assert to_saved_post(fake).kind == "video"
+def test_to_saved_post_handles_missing_caption_and_unknown_type():
+    post = to_saved_post({"code": "R1", "media_type": 99, "video_versions": [{}], "taken_at": 0, "caption": None})
+    assert post.kind == "video"
+    assert post.caption == "" and post.owner == ""
+
+
+def test_iter_saved_follows_pages():
+    pages = [
+        {"items": [{"media": {"code": "a", "media_type": 2, "taken_at": 0}}], "more_available": True, "next_max_id": "p2"},
+        {"items": [{"media": {"code": "b", "media_type": 1, "taken_at": 0}}], "more_available": False},
+    ]
+    calls = []
+
+    def api(path, params):
+        calls.append((path, params))
+        return pages[len(calls) - 1]
+
+    browser = SimpleNamespace(api=api)
+    assert [p.shortcode for p in iter_saved(browser, pause=(0, 0))] == ["a", "b"]
+    assert calls == [("feed/saved/posts/", {}), ("feed/saved/posts/", {"max_id": "p2"})]

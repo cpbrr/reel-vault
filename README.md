@@ -4,13 +4,13 @@ Turn your Instagram saves into a searchable Obsidian second brain.
 
 reel-vault pulls the posts and reels you have saved, transcribes them, has Claude write a short note for each one (summary, key takeaways, tags, search keywords, a category), looks up any tools or GitHub repos the reel mentions, and writes everything as plain Markdown into your Obsidian vault. Type `job`, `climbing` or `claude skill` into Obsidian search and the relevant reels come up with the tips already pulled out.
 
-> **Account risk.** This reads your own Instagram account with your own session cookie, which Instagram's terms don't allow. It never posts, likes or changes your saves, and it paces its requests, but use it at your own risk.
+> **Account risk.** This reads your own Instagram account through a browser you log in to, which Instagram's terms don't allow. It never posts, likes or changes your saves, and it paces its requests, but use it at your own risk.
 
 ## How it works
 
 ```
 Instagram saved list
-   │  fetch     instaloader walks your saves, newest first → state.db
+   │  fetch     a logged-in browser walks your saves, newest first → state.db
    ▼
 pull       download thumbnail + video, ffmpeg → mono 16 kHz audio + 3–6 still frames
            transcribe the audio (Groq Whisper, or Whisper running locally)
@@ -35,7 +35,7 @@ write      Markdown note + thumbnail into the vault, category index pages rebuil
 | Part | Tool |
 |---|---|
 | Language | Python 3.11+, managed with [uv](https://docs.astral.sh/uv/) |
-| Instagram | [instaloader](https://instaloader.github.io/) with a saved login session |
+| Instagram | [Playwright](https://playwright.dev/python/) driving Microsoft Edge (or Chromium) on its own saved profile; API calls run inside the page, as the website makes them |
 | Media | `requests`, `ffmpeg` / `ffprobe` |
 | Transcription | [Groq](https://console.groq.com) Whisper `whisper-large-v3-turbo` (free tier), or [faster-whisper](https://github.com/SYSTRAN/faster-whisper) on your own machine |
 | Analysis | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) headless (`claude -p`) on your own Claude subscription, structured JSON output |
@@ -52,7 +52,7 @@ src/reel_vault/
 ├── profiles/           local.toml (default), homelab.toml
 ├── state.py            SQLite: one row per saved post
 ├── pipeline.py         runs posts through the steps (sequential and parallel)
-├── fetch/              Instagram session + saved-list walk
+├── fetch/              browser session (login, API calls) + saved-list walk
 ├── media.py            downloads, audio, frames
 ├── transcribe/         groq.py (cloud) and local.py (on-device), same interface
 ├── analyze/            claude -p wrapper, analysis + repo-lookup prompts
@@ -62,7 +62,7 @@ src/reel_vault/
 
 ## Security and privacy
 
-- **Keys and cookies stay on your machine.** The Groq key, the Claude token and the Instagram session cookie live only in `.dev/secrets/` (git-ignored). They are never committed, never sent anywhere except to the service they belong to, and never printed: `doctor` only reports whether each one is set. On Linux/macOS the session file is created with `chmod 600`.
+- **Keys and cookies stay on your machine.** The Groq key, the Claude token and the Instagram login (a browser profile in `.dev/secrets/ig-browser/`) live only in `.dev/secrets/` (git-ignored). They are never committed, never sent anywhere except to the service they belong to, and never printed: `doctor` only reports whether each one is set. On Linux/macOS the browser profile folder is created with `chmod 700`.
 - **No server, no telemetry.** reel-vault runs entirely on your computer and writes plain files into a folder you choose. There is no reel-vault backend.
 - **Transcription can be fully local.** With `backend = "local"` the audio is transcribed on your own CPU/GPU by Whisper (faster-whisper) and never leaves your machine. The Groq backend is faster and free, but sends the audio to Groq.
 - **What does leave your machine, and to whom:**
@@ -74,7 +74,7 @@ src/reel_vault/
 
 ## Setup
 
-Requirements: Python 3.11+, [uv](https://docs.astral.sh/uv/), `ffmpeg` on PATH, [Claude Code](https://docs.anthropic.com/en/docs/claude-code) logged in to your subscription, and optionally [agent-reach](https://github.com/Panniantong/Agent-Reach) for repo lookups.
+Requirements: Python 3.11+, [uv](https://docs.astral.sh/uv/), `ffmpeg` on PATH, Microsoft Edge (or run `uv run playwright install chromium` once), [Claude Code](https://docs.anthropic.com/en/docs/claude-code) logged in to your subscription, and optionally [agent-reach](https://github.com/Panniantong/Agent-Reach) for repo lookups.
 
 ```bash
 git clone <this repo> && cd reel-vault
@@ -98,12 +98,14 @@ backend = "local"
 model = "small"      # tiny | base | small | medium | large-v3-turbo; downloaded once, then offline
 ```
 
-Log in to Instagram (you type the password and 2FA yourself; only the session cookie is saved):
+Log in to Instagram. A browser window opens; you type the password and 2FA there yourself, and the login is kept in its own browser profile for later runs (which run without a window):
 
 ```bash
-uv run reel-vault login --interactive YOUR_USERNAME
+uv run reel-vault login
 uv run reel-vault doctor           # checks tools, secrets, Claude login and the Instagram session
 ```
+
+Why a browser: since November 2026 Instagram answers scripted clients that carry a valid session with its logged-out page, even when the same cookies work in a browser ([instaloader#2804](https://github.com/instaloader/instaloader/issues/2804)). On a machine without a screen (the homelab) the login window can't open, and a profile copied from a Mac won't work there (macOS encrypts its cookies with the keychain), so the homelab needs a display for `login`, for example over VNC.
 
 ## Running it
 

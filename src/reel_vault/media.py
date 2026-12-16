@@ -12,8 +12,9 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import instaloader
 import requests
+
+from reel_vault.fetch.session import Browser, media_id
 
 MAX_IMAGES = 6
 # Frames: one per ~8 s of video, at least 3 and at most 6, long edge 1024 px.
@@ -35,39 +36,46 @@ class Media:
     frames: list[Path] = field(default_factory=list)
 
 
-def fetch_media(
-    loader: instaloader.Instaloader, shortcode: str, workdir: Path, keep_video: bool = False
-) -> Media:
+def post_info(browser: Browser, shortcode: str) -> dict:
+    return browser.api(f"media/{media_id(shortcode)}/info/")["items"][0]
+
+
+def _image_url(item: dict) -> str:
+    return item["image_versions2"]["candidates"][0]["url"]
+
+
+def _video_url(item: dict) -> str | None:
+    return (item.get("video_versions") or [{}])[0].get("url")
+
+
+def fetch_media(browser: Browser, shortcode: str, workdir: Path, keep_video: bool = False) -> Media:
     workdir.mkdir(parents=True, exist_ok=True)
-    # from_shortcode loads the full metadata, so owner_username costs nothing extra here.
-    post = instaloader.Post.from_shortcode(loader.context, shortcode)
+    post = post_info(browser, shortcode)
 
-    thumbnail = download(post.url, workdir / "thumb.jpg")
-    media = Media(thumbnail=thumbnail, owner=post.owner_username)
+    thumbnail = download(_image_url(post), workdir / "thumb.jpg")
+    media = Media(thumbnail=thumbnail, owner=(post.get("user") or {}).get("username", ""))
 
-    if post.typename == "GraphSidecar":
-        for i, node in enumerate(post.get_sidecar_nodes()):
-            if node.is_video and media.audio is None and node.video_url:
-                media.audio, media.frames = _process_video(
-                    node.video_url, workdir, keep_video, f"video{i:02d}.mp4"
-                )
-            elif not node.is_video and len(media.images) < MAX_IMAGES:
-                media.images.append(download(node.display_url, workdir / f"img{i:02d}.jpg"))
-    elif post.is_video and post.video_url:
-        media.audio, media.frames = _process_video(post.video_url, workdir, keep_video)
+    if post.get("carousel_media"):
+        for i, node in enumerate(post["carousel_media"]):
+            video_url = _video_url(node)
+            if video_url and media.audio is None:
+                media.audio, media.frames = _process_video(video_url, workdir, keep_video, f"video{i:02d}.mp4")
+            elif not video_url and len(media.images) < MAX_IMAGES:
+                media.images.append(download(_image_url(node), workdir / f"img{i:02d}.jpg"))
+    elif _video_url(post):
+        media.audio, media.frames = _process_video(_video_url(post), workdir, keep_video)
     else:
         media.images.append(thumbnail)
     (workdir / FRAMES_DONE).touch()
     return media
 
 
-def fetch_frames(loader: instaloader.Instaloader, shortcode: str, workdir: Path) -> list[Path]:
+def fetch_frames(browser: Browser, shortcode: str, workdir: Path) -> list[Path]:
     """Frames for a post downloaded before frame extraction existed (video re-downloaded, not transcribed)."""
     workdir.mkdir(parents=True, exist_ok=True)
-    post = instaloader.Post.from_shortcode(loader.context, shortcode)
-    video_url = post.video_url if post.is_video else None
-    if post.typename == "GraphSidecar":
-        video_url = next((n.video_url for n in post.get_sidecar_nodes() if n.is_video and n.video_url), None)
+    post = post_info(browser, shortcode)
+    nodes = post.get("carousel_media") or [post]
+    video_url = next((url for url in map(_video_url, nodes) if url), None)
     frames: list[Path] = []
     if video_url:
         video = download(video_url, workdir / "video.mp4")
