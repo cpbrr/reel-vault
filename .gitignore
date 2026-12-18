@@ -6,6 +6,7 @@ dist/
 
 # Local dev home (state, secrets, test vault) — never commit
 .dev/
+.dev-*/
 secrets/
 *.session
 .env
