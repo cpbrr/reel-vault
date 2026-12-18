@@ -31,13 +31,14 @@ def test_state_persists_across_connections(tmp_path):
         state.mark_backfill_complete()
     with State(db) as state:
         assert state.is_known("ABC")
-        assert state.backfill_complete
+        assert state.backfill_complete()
+        assert not state.backfill_complete("rey.climb")  # per account
 
 
 def test_meta_roundtrip_and_default(tmp_path):
     with State(tmp_path / "state.db") as state:
         assert state.get_meta("missing", "never") == "never"
-        assert not state.backfill_complete
+        assert not state.backfill_complete()
         state.set_meta("k", "1")
         state.set_meta("k", "2")
         assert state.get_meta("k") == "2"
@@ -62,3 +63,11 @@ def test_skip_after_leaves_processed_posts_alone(tmp_path):
         assert [r["shortcode"] for r in state.work_queue()] == ["A", "B", "D"]
         assert state.unskip() == 1
         assert state.get_post("C")["status"] == Status.PENDING
+
+
+def test_queue_is_split_by_account(tmp_path):
+    with State(tmp_path / "state.db") as state:
+        state.add_post(make_post("MAIN"))
+        state.add_post(make_post("ALT"), "rey.climb")
+        assert state.queued_for("") == ["MAIN"]
+        assert state.queued_for("rey.climb") == ["ALT"]

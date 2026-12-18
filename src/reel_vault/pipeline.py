@@ -24,6 +24,7 @@ from reel_vault.categories import Registry
 from reel_vault.config import Config
 from reel_vault.fetch.session import InstagramError, LoginRequired
 from reel_vault.media import MediaError, fetch_frames, fetch_media, needs_frames
+from reel_vault.network import NetworkDown, wait_until_online
 from reel_vault.state import State, Status, is_seeded
 from reel_vault.transcribe.base import Transcriber, TranscribeError
 from reel_vault.vault.writer import VaultWriter
@@ -95,20 +96,27 @@ class Pipeline:
 
         for i, row in enumerate(queue):
             shortcode = row["shortcode"]
-            try:
-                hit_instagram = self._process_one(shortcode, report, stop_after)
-            except StopRun as e:
-                report.stopped = str(e)
-                self._log(f"stopping run: {e}")
+            while True:
+                try:
+                    hit_instagram = self._process_one(shortcode, report, stop_after)
+                except NetworkDown as e:
+                    if self._back_online(shortcode, e):
+                        continue  # same post again; the drop doesn't count against it
+                    report.stopped = f"no connection for 30 min ({e})"
+                except StopRun as e:
+                    report.stopped = str(e)
+                except (MediaError, TranscribeError, ClaudeError, InstagramError, OSError, KeyError) as e:
+                    error = f"{type(e).__name__}: {e}"
+                    permanent = self.state.record_failure(shortcode, error)
+                    if permanent and not self.cfg.keep_media:
+                        shutil.rmtree(self.cfg.media_dir / shortcode, ignore_errors=True)
+                    report.failed.append((shortcode, error))
+                    self._log(f"  {shortcode} failed{' permanently' if permanent else ''}: {error}")
+                    hit_instagram = True
                 break
-            except (MediaError, TranscribeError, ClaudeError, InstagramError, OSError, KeyError) as e:
-                error = f"{type(e).__name__}: {e}"
-                permanent = self.state.record_failure(shortcode, error)
-                if permanent and not self.cfg.keep_media:
-                    shutil.rmtree(self.cfg.media_dir / shortcode, ignore_errors=True)
-                report.failed.append((shortcode, error))
-                self._log(f"  {shortcode} failed{' permanently' if permanent else ''}: {error}")
-                hit_instagram = True
+            if report.stopped:
+                self._log(f"stopping run: {report.stopped}")
+                break
             if hit_instagram and i < len(queue) - 1:
                 self._sleep(random.uniform(self.cfg.fetch.sleep_min, self.cfg.fetch.sleep_max))
 
@@ -181,10 +189,16 @@ class Pipeline:
 
         return hit_instagram
 
+    def _back_online(self, shortcode: str, error: NetworkDown) -> bool:
+        self._log(f"  {shortcode}: connection lost ({error}); waiting for it to come back")
+        return wait_until_online(self._log, self._sleep)
+
     def _save_analysis(self, row, analysis: dict) -> None:
         category = self.registry.assign(analysis["category"], analysis.get("new_category_description"))
         if row["category"]:  # re-analysis: move the count off the old category
             self.registry.unassign(row["category"])
+        if analysis.get("subfolder"):
+            analysis["subfolder"] = self.registry.subfolder(category.name, analysis["subfolder"])
         self.registry.save()
         self.state.save_analysis(row["shortcode"], analysis, category.name)
 
@@ -192,6 +206,16 @@ class Pipeline:
         shortcode, workdir = row["shortcode"], self.cfg.media_dir / row["shortcode"]
         analysis = json.loads(row["analysis"])
         resources = json.loads(row["enrichment"]) if row["enrichment"] else None
+        if not keeps(self.cfg, analysis["category"]):
+            # Index-only: listed (with summary and keywords) on its category's index page.
+            if row["note_path"]:
+                self.writer.remove(row["note_path"], shortcode)
+            self.state.mark_written(shortcode, None)
+            if not self.cfg.keep_media:
+                shutil.rmtree(workdir, ignore_errors=True)
+            report.written.append((analysis["category"], analysis["title"]))
+            self._log(f"  {shortcode} -> index only ({analysis['category']})")
+            return
         if row["note_path"]:
             note = self.writer.rewrite(row["note_path"], row, analysis, workdir / "thumb.jpg", resources)
         else:
@@ -240,6 +264,10 @@ class Pipeline:
                         if stop is None:
                             stop = str(e)
                             self._log(f"stopping run (letting {len(running)} in-flight posts finish): {e}")
+                    except NetworkDown as e:
+                        started.discard(row["shortcode"])  # analyze it again; the drop isn't its fault
+                        if not self._back_online(row["shortcode"], e) and stop is None:
+                            stop = f"no connection for 30 min ({e})"
                     except (ClaudeError, OSError, KeyError) as e:
                         error = f"{type(e).__name__}: {e}"
                         permanent = self.state.record_failure(row["shortcode"], error)
@@ -318,7 +346,7 @@ class Pipeline:
     def rerender(self) -> int:
         """Rewrite every written note from state (no Instagram, transcription or Claude)."""
         # Notes seeded from the vault have nothing to render from; they stay as they are.
-        rows = [row for row in self.state.written() if not is_seeded(row)]
+        rows = [row for row in self.state.written() if row["note_path"] and not is_seeded(row)]
         for row in rows:
             resources = json.loads(row["enrichment"]) if row["enrichment"] else None
             note = self.writer.rewrite(row["note_path"], row, json.loads(row["analysis"]), None, resources)
@@ -383,3 +411,8 @@ def _instagram_errors():
         if "429" in str(e):
             raise StopRun(str(e)) from e
         raise
+
+
+def keeps(cfg: Config, category: str) -> bool:
+    """Whether `category` gets full notes (no keep list = every category does)."""
+    return not cfg.keep_categories or category.casefold() in {c.casefold() for c in cfg.keep_categories}

@@ -13,12 +13,17 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from reel_vault.network import NetworkDown
+
 # Credentials the child may use; every other CLAUDE*/ANTHROPIC* variable is dropped.
 KEEP_ENV = {"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"}
 
 # Errors that will hit every post the same way: stop the run instead of
 # burning a failed attempt on each post.
 STOP_RUN_MARKERS = ("usage limit", "rate limit", "authenticate", "oauth", "overloaded", "credit")
+# The CLI has already retried these itself; the post is fine, the connection isn't.
+NETWORK_MARKERS = ("connection error", "network error", "fetch failed", "enotfound", "econnreset",
+                   "econnrefused", "etimedout", "getaddrinfo", "socket hang up")
 
 
 class ClaudeError(RuntimeError):
@@ -107,6 +112,7 @@ def parse_output(stdout: str, stderr: str = "", returncode: int = 0, usage: dict
         data = json.loads(stdout)
     except json.JSONDecodeError:
         detail = (stderr or stdout).strip()[-500:]
+        _raise_if_network(detail)
         raise ClaudeError(f"claude exited {returncode}: {detail}", _is_stop_run(detail)) from None
 
     if usage is not None:
@@ -117,6 +123,7 @@ def parse_output(stdout: str, stderr: str = "", returncode: int = 0, usage: dict
 
     if data.get("is_error"):
         message = str(data.get("result") or data.get("subtype") or "unknown error")
+        _raise_if_network(message)
         raise ClaudeError(f"claude error: {message}", _is_stop_run(message))
 
     structured = data.get("structured_output")
@@ -129,6 +136,11 @@ def parse_output(stdout: str, stderr: str = "", returncode: int = 0, usage: dict
         return json.loads(result)
     except json.JSONDecodeError:
         raise ClaudeError(f"claude returned no structured output: {result[:300]}") from None
+
+
+def _raise_if_network(message: str) -> None:
+    if any(marker in message.lower() for marker in NETWORK_MARKERS):
+        raise NetworkDown(f"claude: {message[:200]}")
 
 
 def _is_stop_run(message: str) -> bool:

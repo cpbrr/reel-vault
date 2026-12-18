@@ -39,6 +39,7 @@ MIGRATIONS = {
     "language": "TEXT",
     "analysis": "TEXT",  # JSON from the analyze stage
     "enrichment": "TEXT",  # JSON list of resolved resources (enrich stage)
+    "account": "TEXT",  # account label that saved it ("" = first account); NULL for older rows
 }
 
 MAX_ATTEMPTS = 3
@@ -91,15 +92,15 @@ class State:
         row = self._conn.execute("SELECT 1 FROM posts WHERE shortcode = ?", (shortcode,)).fetchone()
         return row is not None
 
-    def add_post(self, post: SavedPost) -> bool:
+    def add_post(self, post: SavedPost, account: str = "") -> bool:
         """Record a newly seen post as pending. Returns False if it was already known."""
         now = _now()
         with self._conn:
             cur = self._conn.execute(
                 """INSERT OR IGNORE INTO posts
                    (shortcode, kind, owner, posted_at, caption, hashtags,
-                    status, first_seen_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    status, first_seen_at, updated_at, account)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     post.shortcode,
                     post.kind,
@@ -110,6 +111,7 @@ class State:
                     Status.PENDING,
                     now,
                     now,
+                    account,
                 ),
             )
         return cur.rowcount == 1
@@ -139,13 +141,18 @@ class State:
             shortcode, status=Status.ANALYZED, analysis=json.dumps(analysis), category=category
         )
 
+    def replace_analysis(self, shortcode: str, analysis: dict) -> None:
+        """Change the stored analysis without moving the post to another stage."""
+        self._update(shortcode, analysis=json.dumps(analysis))
+
     def set_owner(self, shortcode: str, owner: str) -> None:
         self._update(shortcode, owner=owner)
 
     def save_enrichment(self, shortcode: str, resources: list[dict]) -> None:
         self._update(shortcode, enrichment=json.dumps(resources))
 
-    def mark_written(self, shortcode: str, note_path: str) -> None:
+    def mark_written(self, shortcode: str, note_path: str | None) -> None:
+        """`note_path` None: index-only, listed on its category's index page without a note."""
         self._update(shortcode, status=Status.WRITTEN, note_path=note_path, last_error=None)
 
     def record_failure(self, shortcode: str, error: str) -> bool:
@@ -164,7 +171,8 @@ class State:
         note_path are kept, so nothing is downloaded again and the note is rewritten in place.
         Includes posts from an interrupted re-analysis (they still have a note_path)."""
         rows = self._conn.execute(
-            "SELECT * FROM posts WHERE note_path IS NOT NULL AND status != ? ORDER BY rowid", (Status.FAILED,)
+            "SELECT * FROM posts WHERE (note_path IS NOT NULL OR status = ?) AND status != ? ORDER BY rowid",
+            (Status.WRITTEN, Status.FAILED),
         ).fetchall()
         rows = [row for row in rows if not is_seeded(row)]
         if shortcodes:
@@ -254,9 +262,17 @@ class State:
 
     # The first full walk of the saved list must finish before we allow early
     # stopping; otherwise an interrupted backlog run would strand older saves.
-    @property
-    def backfill_complete(self) -> bool:
-        return self.get_meta("backfill_complete") == "1"
+    # Per account: a newly added account walks all its saves once.
+    def backfill_complete(self, account: str = "") -> bool:
+        return self.get_meta(_backfill_key(account)) == "1"
 
-    def mark_backfill_complete(self) -> None:
-        self.set_meta("backfill_complete", "1")
+    def mark_backfill_complete(self, account: str = "") -> None:
+        self.set_meta(_backfill_key(account), "1")
+
+    def queued_for(self, account: str) -> list[str]:
+        """Work-queue shortcodes saved by this account (older rows without one count as the first)."""
+        return [row["shortcode"] for row in self.work_queue() if (row["account"] or "") == account]
+
+
+def _backfill_key(account: str) -> str:
+    return f"backfill_complete:{account}" if account else "backfill_complete"

@@ -16,8 +16,11 @@ import os
 import re
 import time
 from base64 import b64decode
+from contextlib import suppress
 from pathlib import Path
 from urllib.parse import urlencode
+
+from reel_vault.network import retry_network
 
 HOME_URL = "https://www.instagram.com/"
 # Instagram's web app id; the website sends it with every api/v1 call.
@@ -47,8 +50,8 @@ class LoginRequired(InstagramError):
 
 def media_id(shortcode: str) -> int:
     """The numeric id api/v1 wants, from a post's shortcode (base64 over A-Z a-z 0-9 - _)."""
-    if len(shortcode) > 11:
-        raise ValueError(f"not a post shortcode: {shortcode!r}")
+    # Posts from private accounts have a 39-char code: the 11-char id part plus a 28-char suffix.
+    shortcode = shortcode[:11]
     return int.from_bytes(b64decode(("A" * (12 - len(shortcode)) + shortcode).encode(), b"-_"), "big")
 
 
@@ -71,7 +74,7 @@ class Browser:
                 # No Edge here (e.g. the homelab): needs `uv run playwright install chromium`.
                 self._ctx = self._pw.chromium.launch_persistent_context(str(profile_dir), headless=headless)
             self.page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
-            self.page.goto(HOME_URL)
+            retry_network(lambda: self.page.goto(HOME_URL), (Error,), "opening instagram.com")
         except Exception:
             self._pw.stop()
             raise
@@ -92,8 +95,20 @@ class Browser:
 
     def api(self, path: str, params: dict | None = None) -> dict:
         """GET instagram.com/api/v1/<path> from inside the page, as the website does."""
+        from playwright.sync_api import Error
+
         url = f"/api/v1/{path}" + (f"?{urlencode(params)}" if params else "")
-        res = self.page.evaluate(FETCH_JS, [url, WEB_APP_ID])
+
+        def call() -> dict:
+            try:
+                return self.page.evaluate(FETCH_JS, [url, WEB_APP_ID])
+            except Error:
+                # "Failed to fetch": the connection dropped. Start the next try on a fresh page.
+                with suppress(Error):
+                    self.page.goto(HOME_URL)
+                raise
+
+        res = retry_network(call, (Error,), path)
         return parse_response(path, res["status"], res["redirected"], res["text"])
 
     def whoami(self) -> str:

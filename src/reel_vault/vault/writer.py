@@ -57,6 +57,7 @@ def render_note(
     frontmatter = {
         "type": "saved-reel",
         "category": analysis["category"],
+        **({"subfolder": analysis["subfolder"]} if analysis.get("subfolder") else {}),
         "related_categories": analysis.get("related_categories", []),
         "tags": tags,
         "keywords": analysis["keywords"],
@@ -151,8 +152,19 @@ class VaultWriter:
             n += 1
         return stem
 
+    def remove(self, note_path: str, shortcode: str) -> None:
+        """Delete a note and its thumbnail (the post became index-only)."""
+        note = self.vault_dir / note_path
+        note.unlink(missing_ok=True)
+        (self.vault_dir / ATTACHMENTS / f"{shortcode}.jpg").unlink(missing_ok=True)
+        self._taken.discard(note.stem.casefold())
+        folder = note.parent
+        while folder != self.vault_dir and folder.is_dir() and not any(folder.iterdir()):
+            folder.rmdir()
+            folder = folder.parent
+
     def _folder(self, analysis: dict) -> Path:
-        folder = self.vault_dir / safe_name(analysis["category"])
+        folder = self.vault_dir / note_folder(analysis)
         folder.mkdir(parents=True, exist_ok=True)
         return folder
 
@@ -204,5 +216,25 @@ class VaultWriter:
         (index_dir / f"{HOME_INDEX}.md").write_text("\n".join(home) + "\n", encoding="utf-8")
 
 
+def note_folder(analysis: dict) -> Path:
+    """<category>[/<subfolder>], relative to the vault dir."""
+    folder = Path(safe_name(analysis["category"]))
+    return folder / safe_name(analysis["subfolder"]) if analysis.get("subfolder") else folder
+
+
 def _index_line(post, analysis: dict) -> str:
-    return f"- [[{Path(post['note_path']).stem}|{analysis['title']}]] · @{post['owner']}"
+    if post["note_path"]:
+        return f"- [[{Path(post['note_path']).stem}|{analysis['title']}]] · @{post['owner']}"
+    # Index-only: everything worth searching for, since there is no note behind it.
+    lines = [f"- **{analysis['title']}** · @{post['owner']} · {(post['posted_at'] or '')[:10]} · "
+             f"[Instagram]({_post_url(post)})"]
+    if analysis.get("summary"):
+        lines.append("  " + " ".join(analysis["summary"].split()))
+    words = _unique_words([*analysis.get("keywords", []), *analysis.get("tags", [])])
+    if words:
+        lines.append("  Keywords: " + ", ".join(words))
+    return "\n".join(lines)
+
+
+def _unique_words(items) -> list[str]:
+    return list(dict.fromkeys(i for i in items if i and i != "saved-reel"))

@@ -15,6 +15,10 @@ from pathlib import Path
 import requests
 
 from reel_vault.fetch.session import Browser, media_id
+from reel_vault.network import retry_network
+
+# Dropped connections, as opposed to the server refusing (e.g. an expired CDN link).
+NETWORK_ERRORS = (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError)
 
 MAX_IMAGES = 6
 # Frames: one per ~8 s of video, at least 3 and at most 6, long edge 1024 px.
@@ -92,12 +96,15 @@ def needs_frames(workdir: Path, kind: str) -> bool:
 
 
 def download(url: str, dest: Path) -> Path:
-    try:
+    def get() -> None:
         with requests.get(url, stream=True, timeout=60, headers={"User-Agent": USER_AGENT}) as resp:
             resp.raise_for_status()
-            with open(dest, "wb") as f:
+            with open(dest, "wb") as f:  # "wb": a retry starts the file over
                 for chunk in resp.iter_content(chunk_size=1 << 16):
                     f.write(chunk)
+
+    try:
+        retry_network(get, NETWORK_ERRORS, f"downloading {dest.name}")
     except requests.RequestException as e:
         raise MediaError(f"download failed: {e}") from e
     return dest

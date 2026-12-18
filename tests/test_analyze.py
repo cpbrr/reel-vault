@@ -151,3 +151,14 @@ def test_prompt_labels_cover_and_frames(tmp_path):
     assert "- thumb.jpg (cover)" in prompt
     assert "- frame00_4s.jpg (video frame at 4s)" in prompt
     assert "on-screen text" in prompt
+
+
+def test_claude_connection_error_is_a_network_drop():
+    import pytest
+
+    from reel_vault.analyze.claude import parse_output
+    from reel_vault.network import NetworkDown
+
+    out = json.dumps({"is_error": True, "result": "API Error: Connection error."})
+    with pytest.raises(NetworkDown):
+        parse_output(out)

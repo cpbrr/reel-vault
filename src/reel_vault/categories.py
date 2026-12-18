@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 MEMES = "Memes"
@@ -18,6 +18,7 @@ class Category:
     name: str
     description: str
     count: int = 0
+    subfolders: list[str] = field(default_factory=list)  # only for the profile's subfolder categories
 
 
 class Registry:
@@ -40,6 +41,15 @@ class Registry:
         category.count += 1
         return category
 
+    def subfolder(self, category: str, name: str) -> str:
+        """The existing subfolder of `category` matching `name` (any case), else `name`, added."""
+        owner = self.find(category)
+        name = name.strip()
+        match = next((s for s in owner.subfolders if s.casefold() == name.casefold()), None)
+        if match is None:
+            owner.subfolders.append(match := name)
+        return match
+
     def unassign(self, name: str) -> None:
         """Undo one assign; a category with no posts left is dropped."""
         category = self.find(name)
@@ -61,7 +71,7 @@ class Registry:
             name = renames.get(category.name, category.name)
             if name not in merged:
                 description = plan.get(name, {}).get("description") or category.description
-                merged[name] = Category(name=name, description=description)
+                merged[name] = Category(name=name, description=description, subfolders=list(category.subfolders))
         for name, spec in plan.items():  # a new name whose sources were all empty
             merged.setdefault(name, Category(name=name, description=spec.get("description", "")))
         for category in merged.values():
@@ -72,14 +82,18 @@ class Registry:
     def snapshot(self) -> Registry:
         """Independent copy for a worker thread to read while the original changes."""
         clone = copy.copy(self)
-        clone.categories = [replace(c) for c in self.categories]
+        clone.categories = [replace(c, subfolders=list(c.subfolders)) for c in self.categories]
         return clone
 
     def prompt_listing(self) -> str:
         if not self.categories:
             return "(none yet; you are creating the first categories)"
         ordered = sorted(self.categories, key=lambda c: -c.count)
-        return "\n".join(f"- {c.name}: {c.description} ({c.count} notes)" for c in ordered)
+        return "\n".join(
+            f"- {c.name}: {c.description} ({c.count} notes)"
+            + (f" Subfolders: {', '.join(c.subfolders)}." if c.subfolders else "")
+            for c in ordered
+        )
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)

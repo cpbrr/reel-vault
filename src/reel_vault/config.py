@@ -28,7 +28,13 @@ class Paths:
 
     @property
     def browser_profile(self) -> Path:
+        """The first account's Instagram login; `login --add` puts others next to it."""
         return self.secrets_dir / "ig-browser"
+
+    def browser_profiles(self) -> list[Path]:
+        """Every logged-in account: ig-browser first, then ig-browser-<username> in name order."""
+        extra = sorted(p for p in self.secrets_dir.glob("ig-browser-*") if p.is_dir())
+        return [p for p in [self.browser_profile, *extra] if p.is_dir()]
 
     @property
     def env_file(self) -> Path:
@@ -58,6 +64,11 @@ class Config:
     # is written, under data/media/<shortcode>/. Processed results live in
     # state.db either way.
     keep_media: bool = False
+    # Categories that get a full note; any other category is listed on its index page
+    # only. Empty = every category gets notes.
+    keep_categories: tuple[str, ...] = ()
+    # Categories split into subfolders that Claude picks (e.g. AI Tools/Design).
+    subfolder_categories: tuple[str, ...] = ()
 
     @property
     def categories_file(self) -> Path:
@@ -100,6 +111,8 @@ def load_config(profile: str | None = None) -> Config:
         analyze_model=raw.get("analyze", {}).get("model", "sonnet"),
         required_tools=tuple(raw.get("doctor", {}).get("require", [])),
         keep_media=raw.get("storage", {}).get("keep_media", False),
+        keep_categories=tuple(raw.get("vault", {}).get("keep", [])),
+        subfolder_categories=tuple(raw.get("vault", {}).get("subfolders", [])),
     )
 
 

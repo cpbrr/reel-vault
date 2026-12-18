@@ -98,8 +98,11 @@ Log in to Instagram. A browser window opens; you type the password and 2FA there
 
 ```bash
 uv run reel-vault login
-uv run reel-vault doctor           # checks tools, secrets, Claude login and the Instagram session
+uv run reel-vault login --add      # optional: more accounts, saved as ig-browser-<username>
+uv run reel-vault doctor           # checks tools, secrets, Claude login and every Instagram login
 ```
+
+With several accounts, `fetch`, `pull` and `run` go through each in turn into the same vault folder, and each post's media is fetched through the account that saved it.
 
 Why a browser: since November 2026 Instagram answers scripted clients that carry a valid session with its logged-out page, even when the same cookies work in a browser ([instaloader#2804](https://github.com/instaloader/instaloader/issues/2804)). On a machine without a screen (the homelab) the login window can't open, and a profile copied from a Mac won't work there (macOS encrypts its cookies with the keychain), so the homelab needs a display for `login`, for example over VNC.
 
@@ -113,6 +116,16 @@ uv run reel-vault status                         # counts per stage
 
 Run `pull` and `analyze --follow` in two terminals to process a large backlog. For a few new saves, `uv run reel-vault run` does everything one post at a time.
 
+What gets a full note is set in the profile:
+
+```toml
+[vault]
+keep = ["AI Tools", "Dev Tools & Software", "Games"]   # full notes; empty = every category
+subfolders = ["AI Tools"]                                # split into Claude-picked subfolders
+```
+
+Every other reel is still analyzed but gets no note file: it is a line on its category's index page (`_index/Reels - <category>.md`) with title, author, date, Instagram link, summary and keywords, so Obsidian search still finds it.
+
 | Command | What it does |
 |---|---|
 | `pull [--no-fetch] [--limit N]` | fetch the saved list, then download + transcribe (no Claude) |
@@ -123,6 +136,8 @@ Run `pull` and `analyze --follow` in two terminals to process a large backlog. F
 | `categories merge plan.json` | merge/rename categories, move notes, rebuild index pages |
 | `skip --after N` / `skip --undo` | leave saves below position N out (e.g. an old block of memes) |
 | `retry` | send failed posts back to the queue |
+| `prune` | after changing the keep list: replace full notes outside it with index lines (notes with something under My notes are left alone) |
+| `sort-subfolders` | sort existing notes of the `subfolders` categories into Claude-picked subfolders (one Claude call) |
 | `seed-from-vault` | on a new machine without the old `state.db`: record the notes already in the vault as done, so `fetch` stops at the last run instead of redoing everything. Those notes are never re-rendered or re-analyzed, and `categories merge` refuses while they exist |
 | `fetch --dry-run --limit 20` | list your newest saves without recording anything |
 | `doctor` | check the setup |
@@ -145,7 +160,7 @@ posted: "2026-10-18"
 ## Caption · ## Transcript · ## My notes
 ```
 
-Files are named `<title> DD-MM-YYYY.md` and grouped in one folder per category, with generated index pages in `_index/`.
+Files are named `<title> DD-MM-YYYY.md` and grouped in one folder per category (`AI Tools/<subfolder>/` for subfolder categories), with generated index pages in `_index/`.
 
 ## Cost and speed
 

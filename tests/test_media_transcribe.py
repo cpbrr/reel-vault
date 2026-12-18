@@ -120,3 +120,36 @@ def test_mlx_repo_names():
     assert mlx_repo("turbo") == "mlx-community/whisper-large-v3-turbo"
     assert mlx_repo("small") == "mlx-community/whisper-small-mlx"
     assert mlx_repo("someone/custom") == "someone/custom"
+
+
+def test_download_retries_a_dropped_connection(tmp_path, monkeypatch):
+    import requests
+
+    from reel_vault import media, network
+
+    monkeypatch.setattr(network.time, "sleep", lambda s: None)
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, chunk_size):
+            return [b"video"]
+
+    calls = []
+
+    def get(*a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            raise requests.ConnectionError("reset by peer")
+        return Response()
+
+    monkeypatch.setattr(media.requests, "get", get)
+    assert media.download("https://cdn/x.mp4", tmp_path / "v.mp4").read_bytes() == b"video"
+    assert len(calls) == 2

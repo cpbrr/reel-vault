@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -68,7 +69,8 @@ def fake_fetch_media(loader, shortcode, workdir, keep_video=False):
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("REEL_VAULT_HOME", str(tmp_path))
-    cfg = load_config("local")
+    # The packaged profile keeps only a few categories; these tests cover full notes for all.
+    cfg = replace(load_config("local"), keep_categories=(), subfolder_categories=())
     state = State(cfg.paths.state_db)
     for i, sc in enumerate(["AAA", "BBB"]):
         state.add_post(SavedPost(sc, "video", f"owner{i}", datetime(2026, 10, 1 + i, tzinfo=timezone.utc), "cap"))
@@ -411,3 +413,59 @@ def test_categories_merge_relabels_moves_and_reindexes(env, tmp_path):
     assert registry.find("Career & Skills").count == 1 and registry.find("Climbing").count == 1
     home = (cfg.paths.vault_dir / "_index" / "Saved Reels Home.md").read_text(encoding="utf-8")
     assert "Career & Skills]] (1 +1 related): Jobs and skills" in home
+
+
+def test_categories_outside_keep_become_index_lines(env):
+    cfg, state = env
+    cfg = replace(cfg, keep_categories=("AI Tools",))
+    analyzer = FakeAnalyzer([analysis("Climbing", "Kilter V7 beta"), analysis("AI Tools", "Claude skill", subfolder="Design")])
+    make_pipeline(cfg, state, FakeTranscriber(), analyzer).process()
+
+    assert state.get_post("AAA")["note_path"] is None and state.get_post("AAA")["status"] == Status.WRITTEN
+    assert not (cfg.paths.vault_dir / "Climbing").exists()
+    assert not (cfg.paths.vault_dir / "_attachments" / "AAA.jpg").exists()
+    index = (cfg.paths.vault_dir / "_index" / "Reels - Climbing.md").read_text(encoding="utf-8")
+    assert "**Kilter V7 beta** · @owner0" in index and "instagram.com/reel/AAA" in index
+    assert "Three-part answer." in index and "Keywords: job hunting, interview" in index
+
+    kept = state.get_post("BBB")["note_path"]
+    assert kept.startswith("AI Tools/Design/")  # subfolder from the analysis
+    assert 'subfolder: "Design"' in (cfg.paths.vault_dir / kept).read_text(encoding="utf-8")
+
+
+def test_dropped_connection_waits_and_retries_without_counting(env, monkeypatch):
+    from reel_vault import pipeline as pipeline_module
+    from reel_vault.network import NetworkDown
+
+    cfg, state = env
+    drops = [NetworkDown("downloading video.mp4: Connection reset")]
+
+    def flaky_fetch(loader, shortcode, workdir, keep_video=False):
+        if drops:
+            raise drops.pop()
+        return fake_fetch_media(loader, shortcode, workdir, keep_video)
+
+    checks = iter([False, True])  # offline at the first check, back at the second
+    monkeypatch.setattr(pipeline_module, "wait_until_online", lambda log, sleep: next(checks) or next(checks))
+    pipeline = Pipeline(cfg, state, loader=None, transcriber=FakeTranscriber(), analyzer=FakeAnalyzer([analysis(), analysis(title="B")]),
+                        fetch_media=flaky_fetch, sleep=lambda s: None, log=lambda m: None)
+    report = pipeline.process()
+
+    assert not report.failed and not report.stopped
+    assert state.get_post("AAA")["attempts"] == 0 and state.get_post("AAA")["status"] == Status.WRITTEN
+
+
+def test_connection_gone_for_good_stops_the_run(env, monkeypatch):
+    from reel_vault import pipeline as pipeline_module
+    from reel_vault.network import NetworkDown
+
+    cfg, state = env
+
+    def offline_fetch(loader, shortcode, workdir, keep_video=False):
+        raise NetworkDown("opening instagram.com: net::ERR_INTERNET_DISCONNECTED")
+
+    monkeypatch.setattr(pipeline_module, "wait_until_online", lambda log, sleep: False)
+    report = Pipeline(cfg, state, loader=None, transcriber=FakeTranscriber(), analyzer=FakeAnalyzer([]),
+                      fetch_media=offline_fetch, sleep=lambda s: None, log=lambda m: None).process()
+    assert report.stopped.startswith("no connection") and not report.failed
+    assert state.get_post("AAA")["attempts"] == 0

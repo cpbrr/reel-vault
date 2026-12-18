@@ -10,6 +10,13 @@ max_posts_per_run = 0
 sleep_min = 5
 sleep_max = 15
 
+[vault]
+# Full notes only for these categories; every other reel is a detailed line on its
+# category's index page (title, author, link, summary, keywords).
+keep = ["AI Tools", "Dev Tools & Software", "Games"]
+# Split into subfolders Claude picks (e.g. AI Tools/Design).
+subfolders = ["AI Tools"]
+
 [transcribe]
 # mlx-whisper on an Apple Silicon Mac, faster-whisper elsewhere; picked at startup.
 model = "large-v3-turbo"
