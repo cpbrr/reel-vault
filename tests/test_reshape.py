@@ -77,3 +77,28 @@ def test_subfolder_only_for_subfolder_categories(tmp_path):
     base = {"is_meme": False, "related_categories": [], "tags": [], "keywords": [], "subfolder": " Design "}
     assert normalize({**base, "category": "AI Tools"}, registry, ("AI Tools",))["subfolder"] == "Design"
     assert normalize({**base, "category": "Recipes"}, registry, ("AI Tools",))["subfolder"] is None
+
+
+def test_folder_summaries_link_every_note_and_follow_changes(tmp_path):
+    from reel_vault.vault.summaries import write_folder_summaries
+
+    vault = tmp_path / "Saved Reels"
+    _note(vault, "Games", "G1", "Games", "Submerged co-op horror")
+    design = _note(vault, "AI Tools/Design", "A1", "AI Tools", "Figma to code")
+    design.write_text(design.read_text(encoding="utf-8").replace(
+        "## My notes", "## Resources\n- [figma-mcp](https://github.com/x/figma-mcp): MCP server\n\n## My notes"), encoding="utf-8")
+    _note(vault, "AI Tools/Security", "A2", "AI Tools", "Prompt injection test")
+    write_folder_summaries(vault)
+
+    games = (vault / "Games" / "_Games summary.md").read_text(encoding="utf-8")
+    assert "- [[Submerged co-op horror 01-01-2026|Submerged co-op horror]] · @a" in games
+    assert "  About Submerged co-op horror." in games and "1 reel\n" in games
+    ai = (vault / "AI Tools" / "_AI Tools summary.md").read_text(encoding="utf-8")
+    assert "## [[_Design summary|Design]] (1)" in ai and "## [[_Security summary|Security]] (1)" in ai
+    sub = (vault / "AI Tools" / "Design" / "_Design summary.md").read_text(encoding="utf-8")
+    assert "[[_AI Tools summary|Back]]" in sub and "Links: [figma-mcp](https://github.com/x/figma-mcp)" in sub
+
+    (vault / "AI Tools" / "Security" / "Prompt injection test 01-01-2026.md").unlink()
+    write_folder_summaries(vault)
+    assert not (vault / "AI Tools" / "Security").exists()  # only its summary was left; both gone
+    assert "Security" not in (vault / "AI Tools" / "_AI Tools summary.md").read_text(encoding="utf-8")

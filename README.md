@@ -160,7 +160,7 @@ posted: "2026-10-18"
 ## Caption · ## Transcript · ## My notes
 ```
 
-Files are named `<title> DD-MM-YYYY.md` and grouped in one folder per category (`AI Tools/<subfolder>/` for subfolder categories), with generated index pages in `_index/`.
+Files are named `<title> DD-MM-YYYY.md` and grouped in one folder per category (`AI Tools/<subfolder>/` for subfolder categories), with generated index pages in `_index/`. Every note folder (and AI Tools subfolder) also gets `_<folder> summary.md` at the top: each reel in it on one line, linked to its note, with a one-sentence summary and the tool/repo links it mentions. Summaries and index pages are rebuilt after every run.
 
 ## Cost and speed
 

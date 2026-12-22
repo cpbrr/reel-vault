@@ -215,6 +215,10 @@ class VaultWriter:
             )
         (index_dir / f"{HOME_INDEX}.md").write_text("\n".join(home) + "\n", encoding="utf-8")
 
+        from reel_vault.vault.summaries import write_folder_summaries  # imports this module
+
+        write_folder_summaries(self.vault_dir)
+
 
 def note_folder(analysis: dict) -> Path:
     """<category>[/<subfolder>], relative to the vault dir."""
